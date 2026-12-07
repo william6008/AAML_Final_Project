@@ -15,6 +15,14 @@
 module PipelineCtrl(
     // ---- raw conditions ----
     input  wire redirect_flush,   // branch / jump / fence.i redirect, resolved in EX
+
+    // Registered copy of the previous cycle's backend redirect command.  The
+    // frontend applies its PC/FIFO/cache flush on this cycle, so backend ID
+    // must not consume another entry from the still-pre-edge FIFO contents.
+    // This deliberately does not clear EX: for a RAS redirect, the predicted
+    // return itself is executing there during this recovery cycle.
+    input  wire frontend_redirect_i,
+
     input  wire inst_rdy_i,       // the frontend FIFO has an instruction to pop
     input  wire EX_done,          // EX has finished its own work (or holds a bubble)
     input  wire EX_has_result,    // ...and it is a real instruction, not a bubble
@@ -58,6 +66,8 @@ module PipelineCtrl(
     // care about this signal's value -- the "soon" term is always already 0
     // and this collapses to plain buffer_valid.
     input  wire buffer_valid_i,
+    // Admission-only buffer occupancy: buffer_valid_i minus a same-edge drain (see Backend_top.v).
+    input  wire buffer_block_i,
 
     // Whether the instruction currently sitting in ID (about to be admitted)
     // is itself a mem op. MEM.v can only ever have one request in flight --
@@ -130,7 +140,7 @@ assign EX_en    = ~EX_own_stall;
 // non-mem and independent, or candidate is mem and the in-flight one is a
 // confirmed hit) admission proceeds even with mem_busy_i high.
 wire admit_stall = EX_own_stall |
-    (mem_busy_i & (buffer_valid_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
+    (mem_busy_i & (buffer_block_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
 
 // EX_clear normally only squashes a wrong-path instruction after a redirect.
 // It also has to fire here whenever admission is blocked (above): with
@@ -144,7 +154,7 @@ wire admit_stall = EX_own_stall |
 // mem_busy_i: EX must NOT bubble merely because mem is busy any more, since
 // an admitted independent instruction has to be free to keep computing.
 assign EX_clear = redirect_flush |
-    (mem_busy_i & (buffer_valid_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
+    (mem_busy_i & (buffer_block_i | (ID_is_mem_op_i & ~mem_confirmed_hit_i) | ID_load_use_hazard_i));
 
 // RAS-only clear: a pessimistic (never-less-restrictive) version of EX_clear
 // that drops the ~mem_confirmed_hit_i qualifier. mem_confirmed_hit_i only
@@ -165,18 +175,17 @@ assign EX_clear = redirect_flush |
 // slow term in this whole expression. Every other term here (buffer_valid_i,
 // ID_is_mem_op_i, ID_load_use_hazard_i, mem_busy_i) is a plain registered
 // bit. Dropping it removes that entire dcache-tag-compare depth from RAS's
-// clear/predict_valid_o/redirect_valid_o cone, which otherwise lands
-// directly on the frontend instruction buffer's wide CE fanout.
+// clear/predict_valid_o path into the redirect pipeline register.
 assign ras_clear_o = redirect_flush |
-    (mem_busy_i & (buffer_valid_i | ID_is_mem_op_i | ID_load_use_hazard_i));
+    (mem_busy_i & (buffer_block_i | ID_is_mem_op_i | ID_load_use_hazard_i));
 
-// ID_en must also assert on a flush for the usual reason: PipelineRegister's
-// clear is subordinate to en, so without this a wrong-path instruction
-// sitting in ID while otherwise stalled would never actually be squashed --
-// it would just sit frozen and be admitted once the unrelated stall cleared.
+// ID_en must also assert on either phase of a flush for the usual reason:
+// PipelineRegister's clear is subordinate to en.  redirect_flush squashes ID
+// immediately when EX resolves; frontend_redirect_i keeps ID empty one cycle
+// later while the pipelined command flushes the frontend FIFO at the edge.
 assign pc_en    = ~admit_stall;
-assign ID_en    = (~admit_stall) | redirect_flush;
-assign ID_clear = redirect_flush | ras_redirect_valid_i;
+assign ID_en    = (~admit_stall) | redirect_flush | frontend_redirect_i;
+assign ID_clear = redirect_flush | ras_redirect_valid_i | frontend_redirect_i;
 
 // EX_MEM_Reg is the EX/MEM boundary register for three cases now, not two:
 //  - hold:   mem_busy_reg_i high -- frozen, same as before (the in-flight mem
@@ -209,20 +218,17 @@ assign MEM_clear = buffer_valid_i ? 1'b0 : ~EX_has_result;
 assign WB_en    = 1'b1;
 assign WB_clear = 1'b0;
 
-// Do not pop the frontend on the cycle a redirect is issued: that entry is
-// from the wrong path and is about to be flushed anyway.
+// Do not pop the frontend on a raw EX redirect or on the following recovery
+// cycle.  On that second cycle the frontend FIFO still presents its old head
+// until the same edge that applies the registered flush, so consuming it
+// would reintroduce one wrong-path instruction into ID.
 //
-// Deliberately NOT also gated on ras_redirect_valid_i here (unlike
-// ID_clear below): req_inst_o fans out to every entry of the frontend's
-// 16-deep instruction buffer (Inst_buf.v's pop_i), so tying it to
-// ras_redirect_valid_i -- which depends on EX_clear's full mem-busy/hazard
-// chain -- created a 21-logic-level, ~17ns critical path and blew timing
-// by -2.8ns (1808 failing endpoints) the first time this was tried. Safe
-// to omit: if req_inst_o wrongly pops one stale entry on a RAS-redirect
-// cycle, that entry is discarded harmlessly -- ID_clear (below) still
-// squashes it from ever becoming a real instruction, and the frontend's
-// own ibuf_flush_o (driven by the same redirect_valid_o that carries this
-// RAS pulse) discards the rest of the buffer's wrong-path contents anyway.
-assign req_inst_o = inst_rdy_i & ID_en & ~redirect_flush;
+// Deliberately NOT gated on raw ras_redirect_valid_i here (unlike ID_clear):
+// that signal depends on the full mem-busy/hazard chain and previously made
+// req_inst_o a 21-level critical path into every FIFO pop input.  One stale
+// entry may be popped on the raw RAS-predict cycle, but ID_clear discards it.
+// The registered frontend_redirect_i safely blocks the following cycle while
+// the frontend applies the pipelined flush, without recreating that long path.
+assign req_inst_o = inst_rdy_i & ID_en & ~redirect_flush & ~frontend_redirect_i;
 
 endmodule

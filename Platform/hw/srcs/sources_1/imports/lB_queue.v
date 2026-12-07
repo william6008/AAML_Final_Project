@@ -33,7 +33,7 @@ reg [CNT_WIDTH-1:0] count;
 
 wire empty = (count == 0);
 wire full  = (count == DEPTH);
-wire accept = ~full | pop_i;
+wire push_ok = push_i & ~full; // pop-independent so the data write enable never sees the backend's pop/flush
 wire valid  = ~empty;
 
 integer i;
@@ -48,17 +48,13 @@ always @(posedge clk_i or negedge rst_n) begin
         wr_ptr <= 0;
         rd_ptr <= 0;
         count  <= 0;
-        for (i = 0; i < DEPTH; i = i + 1) begin
-            ram_q[i] <= 0;
-        end
     end else if (flush_i)begin // flush
 		wr_ptr <= 0;
 		rd_ptr <= 0;
 		count  <= 0;
 	end else begin
         // Push
-        if (accept && push_i) begin
-            ram_q[wr_ptr] <= data_i;
+        if (push_ok) begin
             wr_ptr <= (wr_ptr == DEPTH - 1) ? 0 : wr_ptr + 1;
         end
 
@@ -70,13 +66,20 @@ always @(posedge clk_i or negedge rst_n) begin
 
 
         // Count Element
-        case ({accept && push_i, valid && pop_i})
+        case ({push_ok, valid && pop_i})
             2'b10: count <= count + 1;
             2'b01: count <= count - 1;
             default: count <= count;
         endcase
 
     end
+end
+
+// Data array: no reset and no flush/pop in its enable (LUTRAM-mappable); a write during flush is harmless since the pointers reset.
+initial for (i = 0; i < DEPTH; i = i + 1) ram_q[i] = 0;
+always @(posedge clk_i) begin
+    if (push_ok)
+        ram_q[wr_ptr] <= data_i;
 end
 
 endmodule

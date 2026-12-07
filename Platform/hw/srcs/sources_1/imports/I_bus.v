@@ -69,7 +69,7 @@ module I_bus(
     wire        cache_hit;
     wire        icache_hit = cache_hit && is_cache_addr;
 
-    icache_plus m_icache (
+    icache_pipelined m_icache (
         .clk            (clk),            
         .rst_n          (rst_n),   
         .fetch_vld      (is_cache_addr && fetch_vld),

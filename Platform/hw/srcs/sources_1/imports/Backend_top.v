@@ -94,7 +94,7 @@ wire [31:0] MEM_result;
 wire [4:0]  MEM_rd;
 
 wire ID_reads_pending_load;
-wire mem_pending_now_or_soon, buffer_valid, buffer_pending_now_or_soon;
+wire mem_pending_now_or_soon, buffer_valid, buffer_pending_now_or_soon, buffer_block, mem_hold_now, mem_hold_adm;
 
 // A RAS-predicted jalr (see RAS.v) only needs the real EX-verified flush
 // when the prediction was actually wrong. A non-predicted jal/jalr
@@ -149,11 +149,14 @@ wire control_mispredict = control_resolved &&
 
 wire fencei_flush = EX_pc_valid_out && EX_done && EX_fetch_invalid_out;
 
-wire redirect_flush = control_mispredict | fencei_flush;
+// Raw redirects remain local to the backend so wrong-path ID/EX state is
+// squashed on the resolve cycle.  A register below separately pipelines the
+// command sent across the backend/frontend boundary.
+(* max_fanout = 32 *) wire redirect_flush = control_mispredict | fencei_flush;
 
 // RAS speculative redirect -- see RAS.v's header comment for why this is
 // guaranteed mutually exclusive with redirect_flush firing the same cycle.
-wire ras_predict_valid;
+(* max_fanout = 32 *) wire ras_predict_valid;
 wire [31:0] ras_predict_pc;
 
 // EX_done says three things at once: "my unit finished", "I am a bubble" and
@@ -167,12 +170,36 @@ wire EX_has_result = EX_done && EX_pc_valid_out && EX_is_impl_out;
 wire pc_en, ID_en, ID_clear, EX_en, EX_clear, MEM_en, MEM_clear, WB_en, WB_clear;
 wire ras_clear;
 
-assign redirect_valid_o = redirect_flush | ras_predict_valid;
-assign redirect_pc_o    = redirect_flush
+wire        redirect_event = redirect_flush | ras_predict_valid;
+wire [31:0] redirect_pc_next = redirect_flush
     ? (control_mispredict ? control_next_pc : EX_pc_p4_out)
     : ras_predict_pc;
 
-assign invalidate_o = fencei_flush;
+// Pipeline the cross-hierarchy redirect command.  This breaks the routed
+// EX/forwarding/branch-resolve -> frontend FIFO clear path into two bounded
+// register-to-register paths.  The PC payload updates unconditionally because
+// it is don't-care while valid is low; this avoids making redirect_event a
+// 32-register clock-enable net.  valid and invalidate stay one-cycle pulses.
+// fence.i invalidation is kept aligned with its redirect so the frontend
+// observes one atomic command.
+reg        redirect_valid_q;
+reg [31:0] redirect_pc_q;
+reg        invalidate_q;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        redirect_valid_q <= 1'b0;
+        redirect_pc_q    <= 32'b0;
+        invalidate_q     <= 1'b0;
+    end else begin
+        redirect_valid_q <= redirect_event;
+        redirect_pc_q    <= redirect_pc_next;
+        invalidate_q     <= fencei_flush;
+    end
+end
+
+assign redirect_valid_o = redirect_valid_q;
+assign redirect_pc_o    = redirect_pc_q;
+assign invalidate_o     = invalidate_q;
 
 // fence.i redirects/invalidates the I-cache from EX, but the stored code may still
 // sit dirty in the D-cache: block I-cache refills until MEM's clean_all walk is done.
@@ -198,10 +225,11 @@ assign resolve_target_o    = control_target;
 
 PipelineCtrl m_PipelineCtrl(
     .redirect_flush (redirect_flush), .inst_rdy_i     (inst_rdy_i),
+    .frontend_redirect_i (redirect_valid_q),
     .EX_done        (EX_done), .EX_has_result  (EX_has_result),
     .mem_busy_i     (mem_pending_now_or_soon), .mem_busy_reg_i (mem_busy),
     .mem_writeback_valid_i (mem_writeback_valid),
-    .buffer_valid_i (buffer_pending_now_or_soon), .ID_is_mem_op_i (ID_is_mem_op),
+    .buffer_valid_i (buffer_pending_now_or_soon), .buffer_block_i (buffer_block), .ID_is_mem_op_i (ID_is_mem_op),
     .mem_confirmed_hit_i (mem_confirmed_hit),
     .ID_load_use_hazard_i (ID_reads_pending_load),
     .ras_redirect_valid_i (ras_predict_valid),
@@ -362,6 +390,11 @@ Exec m_EX(
 wire EX_is_mem_op = EX_mem_rd_en_out || EX_mem_wr_en_out ||
     (EX_mem_ctrl_out[1:0] == 2'b11) || (EX_mem_ctrl_out[2:1] == 2'b11);
 
+// MEM fast-path eligibility, classified here (off the dcache address/WE path): plain ld/st, cacheable, not misaligned.
+wire EX_mem_misaligned = ((EX_mem_addr_out[1:0] == 2'b11) & (EX_mem_ctrl_out[2:0] == 3'b010)) |
+                        ((EX_mem_addr_out[1:0] != 2'b00) & (EX_mem_ctrl_out[2:0] == 3'b100));
+wire EX_mem_fast = (EX_mem_rd_en_out | EX_mem_wr_en_out) & EX_mem_cacheable_out & ~EX_mem_misaligned;
+
 // Every non-mem result is resolved by the time an instruction leaves EX, so
 // the other six result buses still collapse into one here. A load/store is
 // different now: EX reports done at request time (mem_req), before
@@ -390,6 +423,7 @@ wire [ 3:0] MEM_mem_ctrl;
 wire [31:0] MEM_mem_addr, MEM_mem_data_wr, MEM_inst, MEM_rb_data;
 wire [ 3:0] MEM_mem_mask;
 wire        MEM_mem_cacheable;
+wire        MEM_mem_fast;
 
 // RAS timing fix: whether decode_rs1 is safe to trust as already-correct in
 // ID's raw (unforwarded) regfile read. Only EX and MEM producers are
@@ -412,8 +446,9 @@ wire id_rs1_hazard = (decode_rs1 != 5'd0) &
 // compare + the ALU's carry-chain adder on the path feeding
 // redirect_valid_o, which fans out to the whole frontend instruction
 // buffer's flush logic and blew timing by -2.8ns when first tried.
-wire [31:0] id_jalr_target = reg_data1_out + decode_imm;
-wire        id_jalr_target_valid = ~id_rs1_hazard;
+// No adder: only imm==0 returns (`ret` = jalr x0,0(ra)) are verified against RAS; any other imm falls back to a flush.
+wire [31:0] id_jalr_target = reg_data1_out;
+wire        id_jalr_target_valid = ~id_rs1_hazard & (ID_inst_out[31:20] == 12'd0);
 
 // EX's own live-signal-derived reg_wr_en, shared by both the pending buffer
 // (below) and the direct/normal path -- ~EX_is_mem_op: a load/store/CBO/
@@ -441,6 +476,7 @@ wire [ 3:0] pending_mem_ctrl;
 wire [31:0] pending_mem_addr, pending_mem_data_wr, pending_inst, pending_rb_data;
 wire [ 3:0] pending_mem_mask;
 wire        pending_mem_cacheable;
+wire        pending_mem_fast;
 
 // Capture into the buffer only while EX_MEM_Reg can't take the result
 // directly (mem_busy, i.e. op1 still in flight) and the buffer isn't already
@@ -456,8 +492,10 @@ wire        pending_mem_cacheable;
 // PipelineCtrl.v's mem_hold), and this buffer only ever holds one slot's
 // worth of a non-mem result at a time; without this mask the second mem op
 // would wrongly consume that slot instead.
-wire buffer_wr_en = mem_busy & EX_has_result & ~buffer_valid & ~EX_is_mem_op;
-wire buffer_drain = buffer_valid & ~mem_busy;
+// Buffer only while EX_MEM_Reg is truly held: on the completion cycle it captures EX directly, so buffering too would double-capture.
+wire buffer_wr_en = mem_hold_now & EX_has_result & ~buffer_valid & ~EX_is_mem_op;
+// Clear on the same edge PipelineCtrl's drain moves the entry into EX_MEM_Reg, not one cycle later.
+wire buffer_drain = buffer_valid & ~mem_hold_now;
 
 reg buffer_valid_r;
 always @(posedge clk or negedge rst_n) begin
@@ -476,6 +514,8 @@ assign buffer_valid = buffer_valid_r;
 // admission-blocking use needs this; EX_MEM_Reg's drain mux/MEM_en below
 // deliberately keep using the raw, registered buffer_valid.
 assign buffer_pending_now_or_soon = buffer_valid | buffer_wr_en;
+// Admission-only view of buffer occupancy after this edge, from the registered mem_hold_adm (never looser than buffer_wr_en/drain).
+assign buffer_block = mem_hold_adm & (buffer_valid | (EX_has_result & ~EX_is_mem_op));
 
 EX_MEM_Reg m_EX_pending(
     .clk (clk), .rst_n (rst_n),
@@ -489,7 +529,7 @@ EX_MEM_Reg m_EX_pending(
     .mem_ctrl_i     (EX_mem_ctrl_out), .mem_addr_i     (EX_mem_addr_out),
     .mem_mask_i     (EX_mem_mask_out), .mem_data_wr_i  (EX_mem_data_wr_out),
     .inst_i         (EX_inst_out), .rb_data_i      (EX_fwd_data2),
-    .mem_cacheable_i (EX_mem_cacheable_out),
+    .mem_cacheable_i (EX_mem_cacheable_out), .mem_fast_i (EX_mem_fast),
 
     .pc_valid_o  (pending_pc_valid), .is_impl_o   (pending_is_impl),
     .pc_p4_o     (pending_pc_p4), .rd_o        (pending_rd),
@@ -499,7 +539,7 @@ EX_MEM_Reg m_EX_pending(
     .mem_ctrl_o     (pending_mem_ctrl), .mem_addr_o     (pending_mem_addr),
     .mem_mask_o     (pending_mem_mask), .mem_data_wr_o  (pending_mem_data_wr),
     .inst_o         (pending_inst), .rb_data_o      (pending_rb_data),
-    .mem_cacheable_o (pending_mem_cacheable)
+    .mem_cacheable_o (pending_mem_cacheable), .mem_fast_o (pending_mem_fast)
 );
 
 // EX_MEM_Reg's real input: the buffer's held content on a drain cycle
@@ -527,6 +567,7 @@ EX_MEM_Reg m_EX_MEM(
     .inst_i         (buffer_valid ? pending_inst        : EX_inst_out),
     .rb_data_i      (buffer_valid ? pending_rb_data     : EX_fwd_data2),
     .mem_cacheable_i (buffer_valid ? pending_mem_cacheable : EX_mem_cacheable_out),
+    .mem_fast_i      (buffer_valid ? pending_mem_fast      : EX_mem_fast),
 
     .pc_valid_o  (MEM_pc_valid), .is_impl_o   (MEM_is_impl),
     .pc_p4_o     (MEM_pc_p4), .rd_o        (MEM_rd),
@@ -536,7 +577,7 @@ EX_MEM_Reg m_EX_MEM(
     .mem_ctrl_o     (MEM_mem_ctrl), .mem_addr_o     (MEM_mem_addr),
     .mem_mask_o     (MEM_mem_mask), .mem_data_wr_o  (MEM_mem_data_wr),
     .inst_o         (MEM_inst), .rb_data_o      (MEM_rb_data),
-    .mem_cacheable_o (MEM_mem_cacheable)
+    .mem_cacheable_o (MEM_mem_cacheable), .mem_fast_o (MEM_mem_fast)
 );
 
 // NPU dispatch is decoupled from NPU_start_raw by one cycle so NPU always
@@ -621,7 +662,7 @@ MEM m_MEM (
     .reg_mem_rd_i        (MEM_mem_rd_en), .reg_mem_wr_i        (MEM_mem_wr_en),
     .reg_mem_ctrl_i      (MEM_mem_ctrl), .reg_mem_addr_i      (MEM_mem_addr),
     .reg_mem_data_wr_i   (MEM_mem_data_wr), .reg_mem_mask_i      (MEM_mem_mask),
-    .reg_mem_cacheable_i (MEM_mem_cacheable),
+    .reg_mem_cacheable_i (MEM_mem_cacheable), .reg_mem_fast_i (MEM_mem_fast),
 
     .mem_writeback_value_o (mem_writeback_value), .mem_writeback_valid_o (mem_writeback_valid),
     .mem_hit_o             (mem_hit),
@@ -657,7 +698,17 @@ MEM m_MEM (
 // instruction could still be admitted into EX on the dispatch cycle itself
 // and immediately fire its own EX_start_o-derived mem_req, corrupting the
 // request MEM.v just latched.
-assign mem_pending_now_or_soon = mem_busy | mem_req;
+// EX_MEM_Reg truly held this cycle (same as PipelineCtrl's mem_hold); drives only buffer_wr_en/buffer_drain, which end at flops.
+assign mem_hold_now = mem_busy & ~mem_writeback_valid;
+// Confirmed fast hit one cycle ago == its data returns this cycle; registered so the dcache/lsu completion mux stays out of the Inst_buf CE cone.
+reg mem_hit_done_q;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) mem_hit_done_q <= 1'b0;
+    else        mem_hit_done_q <= mem_confirmed_hit;
+end
+// Admission view of mem_hold_now: reopens early only for fast hits; misses/slow path release one cycle after completion.
+assign mem_hold_adm = mem_busy & ~mem_hit_done_q;
+assign mem_pending_now_or_soon = mem_hold_adm | mem_req;
 
 // ---- WB input mux ----
 // is_impl/pc_valid/pc_p4/rd no longer need a branch at all: EX_MEM_Reg is now

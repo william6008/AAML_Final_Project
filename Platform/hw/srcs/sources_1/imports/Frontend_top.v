@@ -33,7 +33,7 @@ module Frontend_top(
 wire        ibuf_ready;
 wire        ibuf_almost_full;
 wire        ibuf_push;
-wire        ibuf_flush;
+(* max_fanout = 16 *) wire ibuf_flush;
 wire        fetch_valid;
 wire        ibus_ready;
 wire        ibus_hit;
@@ -44,6 +44,32 @@ wire [31:0] inst_pc;
 wire        ibus_flush;
 wire        ibus_invld;
 wire        flush_status;
+
+// redirect_valid_i used to drive the fetch PC muxes, I-cache flush logic and
+// all three instruction-queue control cones as one physical net (95 sinks in
+// the routed design).  Keep explicit buffers on the three sink groups so
+// placement can keep each redirect branch local to its consumers.
+// This is purely combinational: redirect remains a same-cycle event and no
+// pipeline state is added.
+wire redirect_fetch;
+wire redirect_ibus;
+wire redirect_ibuf;
+
+`ifdef SYNTHESIS
+(* DONT_TOUCH = "TRUE" *) LUT1 #(.INIT(2'b10))
+    redirect_fetch_buffer (.I0(redirect_valid_i), .O(redirect_fetch));
+(* DONT_TOUCH = "TRUE" *) LUT1 #(.INIT(2'b10))
+    redirect_ibus_buffer  (.I0(redirect_valid_i), .O(redirect_ibus));
+(* DONT_TOUCH = "TRUE" *) LUT1 #(.INIT(2'b10))
+    redirect_ibuf_buffer  (.I0(redirect_valid_i), .O(redirect_ibuf));
+`else
+assign redirect_fetch = redirect_valid_i;
+assign redirect_ibus  = redirect_valid_i;
+assign redirect_ibuf  = redirect_valid_i;
+`endif
+
+assign ibus_flush = redirect_ibus;
+assign ibuf_flush = redirect_ibuf | invalidate_i;
 
 wire        btb_lookup_hit;
 wire        btb_lookup_predict_taken;
@@ -73,7 +99,7 @@ reg        issued_pred_taken;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         issued_pred_taken <= 1'b0;
-    end else if (redirect_valid_i || invalidate_i) begin
+    end else if (redirect_fetch || invalidate_i) begin
         issued_pred_taken <= 1'b0;
     end else if (fetch_valid && ibus_ready) begin
         issued_pred_taken <= prediction_taken;
@@ -83,7 +109,7 @@ end
     Fetch_ctrl m_fetch_ctrl (
         .clk                (clk),
         .rst_n              (rst_n),
-        .redirect_valid_i   (redirect_valid_i),
+        .redirect_valid_i   (redirect_fetch),
         .redirect_pc_i      (redirect_pc_i),
         .prediction_taken_i (prediction_taken),
         .prediction_target_i(btb_lookup_target),
@@ -92,13 +118,11 @@ end
         .ibuf_ready_i       (ibuf_ready),
         .ibuf_almost_full_i (ibuf_almost_full), 
         .ibuf_push_o        (ibuf_push),
-        .ibuf_flush_o       (ibuf_flush),
         .ibus_hit_i         (ibus_hit),
         .ibus_ready_i       (ibus_ready),
         .inst_valid_i       (inst_valid),
         .ibus_fetch_vld_o   (fetch_valid),
         .flush_status_i     (flush_status),
-        .ibus_flush_o       (ibus_flush),
         .ibus_invld_o       (ibus_invld),
         .ibus_addr_o        (fetch_addr)
     );

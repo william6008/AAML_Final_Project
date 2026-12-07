@@ -8,21 +8,21 @@ module Fetch_ctrl(
     input        invalidate_i, 
 	output       invalid_complete,
     input        ibuf_ready_i, 
-	input        ibuf_almost_full_i, 
-    output       ibuf_push_o, 
-	output       ibuf_flush_o,
-    input        ibus_hit_i, 
-	input        ibus_ready_i, 
-	input        inst_valid_i, 
-    output       ibus_fetch_vld_o, 
+	input        ibuf_almost_full_i,
+    output       ibuf_push_o,
+	input        ibus_hit_i,
+	input        ibus_ready_i,
+	input        inst_valid_i,
+    output       ibus_fetch_vld_o,
 	input        flush_status_i,
-    output       ibus_flush_o, 
-	output       ibus_invld_o, 
+	output       ibus_invld_o,
 	output [31:0] ibus_addr_o
 );
     reg [31:0] pc_reg;
 
-    wire normal_advance = ibus_hit_i && ibus_ready_i && !ibuf_almost_full_i;
+    // Pipelined cache: ready is the request-accept handshake.  The matching
+    // instruction is returned one cycle later through inst_valid_i.
+    wire normal_advance = ibus_ready_i && !ibuf_almost_full_i;
     wire pc_en = redirect_valid_i || normal_advance;
 
     always @(posedge clk or negedge rst_n) begin
@@ -41,8 +41,6 @@ module Fetch_ctrl(
     assign ibus_fetch_vld_o = !ibuf_almost_full_i;
     assign ibuf_push_o = inst_valid_i;
     
-    assign ibus_flush_o = redirect_valid_i;
-    assign ibuf_flush_o = redirect_valid_i | invalidate_i;
     assign ibus_invld_o = invalidate_i;
     assign invalid_complete = invalidate_i && ibus_ready_i;
 endmodule
