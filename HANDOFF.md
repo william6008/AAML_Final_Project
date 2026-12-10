@@ -4,8 +4,8 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace branch: `codex/gemm-workspace`.
-- GEMM integration branch: `codex/gemm-kernel`. Active optimization feature branch: `codex/attention-constant-prune`.
+- Current branch and workspace: `codex/gemm-workspace`.
+- `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
 
@@ -18,9 +18,8 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Merge the validated `codex/attention-constant-prune` feature into `codex/gemm-kernel` and the workspace branch, then push for teammates. Do not program the board in this phase.
-2. Merge this feature into `codex/gemm-kernel` after validation. Keep `codex/gemm-workspace` as the integration branch.
-3. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data.
+1. Start a separate feature branch from `codex/gemm-workspace` for repeated attention-row reuse. Add an exact runtime row-equality guard in the P·V BATCH_MATMUL path, compare arbitrary-input outputs against the unmodified kernel, profile x86 and RISC-V builds, then merge if it improves the result. SOFTMAX row reuse is a separate candidate.
+2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
 

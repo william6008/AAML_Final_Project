@@ -12,4 +12,10 @@ does not hold. This work is done once per interpreter preparation, outside
 the measured Invoke path. See `reports/attention_prune_2026-12-11.md`.
 
 ## Additional Comment
-Please specify any additional comment you want the TAs to know when grading your project.
+
+`Platform/sw/project.mk` is intentionally tracked for the 8 MB tensor arena
+and bundled BERT model. The stock `make prog` / `make run` commands and menu
+remain the required grading flow. The current implementation passes five
+public samples in x86 emulation and builds for RV32; hardware inference and
+board `mcycle` measurements are pending. See `HANDOFF.md` for status and
+`reports/` for measurements.
