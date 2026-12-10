@@ -1,11 +1,11 @@
 # AAML Final Project handoff
 
-Updated: 2026-12-10 (Asia/Taipei)
+Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
 - Workspace branch: `codex/gemm-workspace`.
-- Active feature branch: `codex/gemm-kernel`.
+- GEMM integration branch: `codex/gemm-kernel`. Active optimization feature branch: `codex/attention-constant-prune`.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
 
@@ -18,9 +18,9 @@ Updated: 2026-12-10 (Asia/Taipei)
 
 ## Next actions
 
-1. Diagnose the board stall after `crt0` prints `!@#`. Use a separate diagnostic branch and temporary direct-UART markers around `main`, `menu_run`, `menu_print`, and `printf` if needed; remove diagnostic edits before submission. Keep `make run`, `upload.py`, and the menu evaluation flow unchanged.
-2. Once the menu works, run `t` and collect all five public PASS/FAIL and `Invoke()` mcycle values. Hardware inference has **not** yet passed or produced valid cycle data.
-3. Profile the measured FPGA bottleneck in a new feature branch. Merge the GEMM feature into `codex/gemm-workspace` only after board validation.
+1. Merge the validated `codex/attention-constant-prune` feature into `codex/gemm-kernel` and the workspace branch, then push for teammates. Do not program the board in this phase.
+2. Merge this feature into `codex/gemm-kernel` after validation. Keep `codex/gemm-workspace` as the integration branch.
+3. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data.
 
 ## Known evidence
 
@@ -62,3 +62,4 @@ Updated: 2026-12-10 (Asia/Taipei)
 - One more bounded board attempt reprogrammed `out.bit` with the existing `Platform/hw/program.tcl`, then ran original `make run`. The server found JTAG-to-AXI, received `SYNC`, uploaded the entire firmware, and again stopped at `!@#`. Sending `t` through the same open interactive session produced no further output for at least 15 seconds. The trailing `t` may be local terminal echo, so it does not prove the menu accepted the key. Log: `/tmp/aaml_board_round3_retry.log`. The interactive session was stopped afterward.
 - No board accuracy or cycle number is available yet. Do not quote host TSC or RTL simulation cycles as FPGA mcycle.
 - Git: `.gitignore` was changed on `codex/ignore-generated-artifacts` and merged into workspace `codex/gemm-workspace`. The active `codex/gemm-kernel` merged workspace rules. It remains separate from workspace pending board validation. Vivado-generated `.xci` metadata changes were reverted in commit `c67f215`; source AXI settings are unchanged. `Platform/sw/project.mk` remains force-tracked on the GEMM branch for grading.
+- 2026-12-11 attention optimization: `codex/attention-constant-prune` adds a Prepare-time exact 256-value proof for constant INT8 MUL outputs and liveness pruning of pure upstream FC/BMM/RESHAPE/TRANSPOSE nodes. Six of eight attention scale paths are constant; five x86 samples pass, GEMM commands 110,010 → 72,510, host TSC 5.835B → 5.309B. An independent x86 comparison matched all output bytes for five public and five deterministically permuted inputs. RISC-V firmware compiled and linked. Standalone Vivado synth/impl passed at 75 MHz: setup WNS +0.058 ns, hold WHS +0.010 ns, 28,750 LUT, 30,239 FF, 21 BRAM tiles, unchanged from previous hardware. See `reports/attention_prune_2026-12-11.md`. No board programming; next bottleneck candidate is repeated attention rows through SOFTMAX and P·V BMM, guarded by exact runtime row equality.
