@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/cls-only-ffn`. The completed attention, SOFTMAX, and FullyConnected row-reuse features have been merged.
+- Workspace and current branch: `codex/gemm-workspace`. All four software optimization features, including `codex/cls-only-ffn`, have been merged.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Merge the validated `codex/cls-only-ffn` feature and push. Then confirm the final 75 MHz synthesis/implementation area and timing without programming. Keep board testing for tomorrow as requested.
+1. Confirm final 75 MHz synthesis/implementation area and timing without programming, then push the workspace and feature branches. Keep board testing for tomorrow as requested.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
@@ -67,3 +67,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - 2026-12-11 SOFTMAX row-reuse feature: quantized SOFTMAX copies the first row's output after exact runtime input-row comparison. Five public and five permuted x86 inputs match the prior version byte for byte. SOFTMAX TSC 684.8M → 24.4M; total five-sample host TSC 5.204B → 4.476B. RISC-V firmware built and linked successfully. See `reports/softmax_row_reuse_2026-12-11.md`. No board programming today.
 - 2026-12-11 FullyConnected row-reuse feature: INT8 FC copies the previous output row only after byte-exact equality of adjacent input rows. Five public and five permuted x86 inputs match the previous workspace exactly. FC commands 22,510 → 18,775; total GEMM commands 34,260 → 30,525; host TSC 4.476B → 4.247B. RISC-V firmware built and linked successfully. See `reports/fc_row_reuse_2026-12-11.md`. No board programming today.
 - 2026-12-11 [CLS]-only FFN feature: Prepare validates exact final graph tail and slice constants before limiting two final FCs to row zero. Five public and five permuted x86 inputs match the previous workspace byte for byte. GEMM commands fall 30,525 → 29,285; host TSC 4.247B → 4.145B. Changing the final slice to select row one disables the optimization and restores exactly 248 FC commands on one sample. RISC-V firmware built and linked successfully. See `reports/cls_only_ffn_2026-12-11.md`. No board programming today.
+- Combined five-sample host summary is in `reports/optimization_summary_2026-12-11.md`: from the GEMM-only stage to all current software stages, helper commands 110,010 → 29,285 and x86 TSC 5.835B → 4.145B. These are not board mcycle. Final standalone synth/impl is running; board testing is deferred until tomorrow.

@@ -1,0 +1,18 @@
+# Software optimization summary, 2026-12-11
+
+All measurements below use the bundled BERT INT8 model, the same five public samples, and x86 GEMM emulation. The TSC runs were separate and load-sensitive. They are useful for ranking host bottlenecks, not for claiming board `mcycle` speedup. Every integrated stage passed five public samples and matched its preceding stage byte for byte on five public plus five deterministic token-permutation inputs. The RISC-V firmware compiled and linked after every stage. Board inference remains unverified because the menu startup stalls after `!@#`; board testing is deferred until tomorrow at the user's request.
+
+| Integrated stage | GEMM commands / 5 samples | x86 total TSC / 5 samples | Change from preceding stage |
+| --- | ---: | ---: | ---: |
+| Four-lane GEMM, before software pruning | 110,010 | 5,835,055,000 | baseline |
+| Exact constant attention-path pruning | 72,510 | 5,309,476,060 | −9.0% TSC |
+| Exact BatchMatMul row reuse | 34,260 | 5,204,481,859 | −2.0% TSC |
+| Exact quantized SOFTMAX row reuse | 34,260 | 4,475,515,720 | −14.0% TSC |
+| Exact FullyConnected adjacent-row reuse | 30,525 | 4,246,678,227 | −5.1% TSC |
+| Last-layer [CLS]-only FFN | 29,285 | 4,145,306,386 | −2.4% TSC |
+
+From the first row to the last, GEMM helper commands fall 73.4% and host TSC falls 29.0%. Command count is not a proxy for NPU cycles: FullyConnected and BatchMatMul commands have very different matrix sizes, and CPU kernels and cache coherence add time. Reports for each feature give the exact proof conditions and detailed evidence.
+
+The most recent host profile is led by FULLY_CONNECTED (2.707B TSC), ADD (0.656B), MUL (0.216B), SQUARED_DIFFERENCE (0.173B), MEAN (0.170B), and SUB (0.142B). A safe next software candidate is row-limited execution of the remaining rowwise final-layer operators leading to the [CLS] slice. A hardware candidate is matrix tiling/reuse across multiple input rows to avoid rereading FC weights, but this needs new RTL, cycle simulation, post-route timing, and eventual board measurements. Neither candidate is implemented here.
+
+Final standalone Vivado synth/impl and board `mcycle` are pending in this summary. No `make prog` or board programming is part of today's work.
