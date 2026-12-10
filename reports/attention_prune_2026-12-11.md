@@ -26,3 +26,9 @@ An independent x86 harness compared all output bytes against the unpatched inter
 ## Next bottleneck to investigate
 
 After pruning, the host profile is still led by FULLY_CONNECTED (3.167B TSC ticks), SOFTMAX (0.683B), and ADD (0.626B). A candidate for the next iteration is checking repeated attention rows at run time, then computing one row and copying its result through SOFTMAX and the following P·V BATCH_MATMUL. It needs an exact row-equality guard for every inference and a new simulation profile before adoption.
+
+## Pre-board performance projection
+
+Counting output elements times reduction depth from the bundled model gives 3,273,991,168 INT8 GEMM multiply-accumulates per inference before this pruning. The skipped twelve Q/K FullyConnected nodes remove 393,216,000, and the skipped six Q·K BatchMatMul nodes remove 48,000,000. The total reduction is 441,216,000 MACs, or 13.48% of baseline GEMM arithmetic and approximately the same fraction of matrix operand bytes streamed by this row-oriented NPU. The 34.09% helper-command reduction is a different metric and must not be interpreted as whole-model speedup.
+
+At 75 MHz and a hypothetical sustained one 32-bit AXI read beat per cycle, removing 441,216,000 one-byte matrix elements represents 110,304,000 read-beat slots, or 1.47 seconds per inference. This is only a bandwidth-model scale: actual DDR stalls, command setup, cache maintenance, CPU kernels, and possible overlap or changed memory behavior are not calibrated. If GEMM time were exactly proportional to these MACs and occupied a fraction *f* of total `Invoke()` cycles, the predicted total cycle reduction would be `0.1348 × f` (for example 6.7% at *f*=0.5 or 10.8% at *f*=0.8). The x86 TSC observation is 9.0% in one run, but its CPU/GEMM balance differs from the board. There is no defensible single board speedup estimate until `mcycle` profiling works.
