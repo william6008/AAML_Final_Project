@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace and current branch: `codex/gemm-workspace`. The completed attention, SOFTMAX, and FullyConnected row-reuse features have been merged.
+- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/cls-only-ffn`. The completed attention, SOFTMAX, and FullyConnected row-reuse features have been merged.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Investigate the last encoder layer's [CLS]-only output. Model ops 340 and 341 are rowwise FullyConnected nodes before the final slice at op 353. The slice's constant begin/end/stride select only row zero. Any row-limited execution must verify this graph pattern at Prepare and preserve full computation on other models.
+1. Merge the validated `codex/cls-only-ffn` feature and push. Then confirm the final 75 MHz synthesis/implementation area and timing without programming. Keep board testing for tomorrow as requested.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
@@ -66,3 +66,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - 2026-12-11 row-reuse feature: BatchMatMul copies a previously computed output row only after byte-exact runtime comparison of input vectors. Five public and five permuted inputs match the previous version exactly. Five-sample BatchMatMul GEMM commands fall 50,000 → 11,750, total GEMM commands 72,510 → 34,260, and x86 host TSC 5.309B → 5.204B. RISC-V firmware built and linked successfully. See `reports/attention_row_reuse_2026-12-11.md`. No board programming today per user request.
 - 2026-12-11 SOFTMAX row-reuse feature: quantized SOFTMAX copies the first row's output after exact runtime input-row comparison. Five public and five permuted x86 inputs match the prior version byte for byte. SOFTMAX TSC 684.8M → 24.4M; total five-sample host TSC 5.204B → 4.476B. RISC-V firmware built and linked successfully. See `reports/softmax_row_reuse_2026-12-11.md`. No board programming today.
 - 2026-12-11 FullyConnected row-reuse feature: INT8 FC copies the previous output row only after byte-exact equality of adjacent input rows. Five public and five permuted x86 inputs match the previous workspace exactly. FC commands 22,510 → 18,775; total GEMM commands 34,260 → 30,525; host TSC 4.476B → 4.247B. RISC-V firmware built and linked successfully. See `reports/fc_row_reuse_2026-12-11.md`. No board programming today.
+- 2026-12-11 [CLS]-only FFN feature: Prepare validates exact final graph tail and slice constants before limiting two final FCs to row zero. Five public and five permuted x86 inputs match the previous workspace byte for byte. GEMM commands fall 30,525 → 29,285; host TSC 4.247B → 4.145B. Changing the final slice to select row one disables the optimization and restores exactly 248 FC commands on one sample. RISC-V firmware built and linked successfully. See `reports/cls_only_ffn_2026-12-11.md`. No board programming today.

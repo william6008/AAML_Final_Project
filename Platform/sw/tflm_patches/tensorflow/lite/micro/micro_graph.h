@@ -91,6 +91,7 @@ class MicroGraph {
   struct PrunePlan {
     uint8_t* actions;
     int8_t* constant_values;
+    TfLiteIntArray* first_row_fc_shapes[2];
   };
   TfLiteStatus BuildPrunePlan(int subgraph_idx);
 
