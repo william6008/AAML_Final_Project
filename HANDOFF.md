@@ -18,10 +18,9 @@ Updated: 2026-12-10 (Asia/Taipei)
 
 ## Next actions
 
-1. Verify the new pipelined MAC in full SoC implementation, targeting nonnegative post-route slack at 75 MHz.
-2. Use the original `make run` flow on the connected board and collect accuracy and mcycle measurements.
-3. Investigate measured FPGA bottlenecks, then optimize in a new feature branch.
-4. Merge the completed GEMM feature into `codex/gemm-workspace` after validation.
+1. Use the original `make run` flow on the connected board and collect accuracy and mcycle measurements.
+2. Investigate measured FPGA bottlenecks, then optimize in a new feature branch.
+3. Merge the completed GEMM feature into `codex/gemm-workspace` after validation.
 
 ## Known evidence
 
@@ -49,3 +48,9 @@ Updated: 2026-12-10 (Asia/Taipei)
 - At about 15:14, placement and physical optimization passed; routing began. Pre-route DRC: zero errors, one warning. Keep waiting for post-route slack and programming result.
 - Second `make prog` completed and programmed the board. Post-route: 28,895 LUT, 30,136 FF, 21 BRAM tiles; WNS -5.054 ns at 75 MHz, so it is not yet spec-compliant. Actual worst setup path is inside NPU, from A-vector BRAM to `accum_r[31]`: 18.263 ns data delay against 13.333 ns period. An earlier reading of the report's MIG path was incorrect; that path has positive slack.
 - NPU MAC is now split into product, lane-sum, and accumulator register stages. RTL simulation passes scalar and GEMM including backpressure and boundary checks, 1333 idealized cycles for N=3, K=1032. Full implementation and board validation of this change are pending.
+- Third `make prog` launched synthesis and implementation at 15:22:40 Asia/Taipei. It is still running; next status check should be around 15:28, without continuous log polling.
+- At 15:28, attempt 3 synthesis completed successfully with zero critical warnings and zero errors. Full implementation and post-route slack remain pending; next check around 15:33.
+- At 15:33, attempt 3 implementation is in `route_design` phase 2.3 (update timing). Next check around 15:38.
+- Attempt 3 completed at 15:37 and programmed the connected board. Post-route setup WNS +0.058 ns, TNS 0, zero setup failing endpoints at 75 MHz; hold WNS +0.010 ns. SoC utilization: 28,750 LUT (45.35%), 30,239 FF (23.85%), 21 BRAM tiles. NPU: 862 LUT, 532 FF, 2 RAMB36. New worst setup path is in CPU D-cache control, from `FSM_sequential_cs_reg[0]` to a D-cache RAM write enable. Board inference/profiling not yet run.
+- Original `make run TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` started after programming. Interactive output is captured in `/tmp/aaml_board_run_20261210.log`; it is currently rebuilding firmware before JTAG upload.
+- First `make run` reached `SYNC` after reprogramming but JTAG upload failed with `Invalid hw_axi handle`: the server retained the old handle after bitstream reconfiguration. No inference ran. Retry uses the original `make run`; after server startup, `/tmp/aaml_reprogram.py` reprograms the existing bitstream and refreshes `::hw_axi` in its Tcl server. The retry is uploading the 42,655,744-byte firmware, about 11% complete, with no error. Log: `/tmp/aaml_board_run_retry.log`.
