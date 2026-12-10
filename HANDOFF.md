@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/fc-row-reuse`. The completed attention and SOFTMAX row-reuse features have been merged.
+- Workspace and current branch: `codex/gemm-workspace`. The completed attention, SOFTMAX, and FullyConnected row-reuse features have been merged.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Merge the validated `codex/fc-row-reuse` feature into the workspace. Then investigate the last encoder layer's [CLS]-only output; its row-liveness and tensor-shape handling need a complete proof before implementation.
+1. Investigate the last encoder layer's [CLS]-only output. Model ops 340 and 341 are rowwise FullyConnected nodes before the final slice at op 353. The slice's constant begin/end/stride select only row zero. Any row-limited execution must verify this graph pattern at Prepare and preserve full computation on other models.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
