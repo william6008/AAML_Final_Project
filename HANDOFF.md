@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Current branch and workspace: `codex/gemm-workspace`.
+- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/attention-row-reuse`.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Start a separate feature branch from `codex/gemm-workspace` for repeated attention-row reuse. Add an exact runtime row-equality guard in the P·V BATCH_MATMUL path, compare arbitrary-input outputs against the unmodified kernel, profile x86 and RISC-V builds, then merge if it improves the result. SOFTMAX row reuse is a separate candidate.
+1. Merge the validated `codex/attention-row-reuse` feature into the workspace, then start a separate feature branch for SOFTMAX row reuse.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
@@ -63,3 +63,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - Git: `.gitignore` was changed on `codex/ignore-generated-artifacts` and merged into workspace `codex/gemm-workspace`. The active `codex/gemm-kernel` merged workspace rules. It remains separate from workspace pending board validation. Vivado-generated `.xci` metadata changes were reverted in commit `c67f215`; source AXI settings are unchanged. `Platform/sw/project.mk` remains force-tracked on the GEMM branch for grading.
 - 2026-12-11 attention optimization: `codex/attention-constant-prune` adds a Prepare-time exact 256-value proof for constant INT8 MUL outputs and liveness pruning of pure upstream FC/BMM/RESHAPE/TRANSPOSE nodes. Six of eight attention scale paths are constant; five x86 samples pass, GEMM commands 110,010 → 72,510, host TSC 5.835B → 5.309B. An independent x86 comparison matched all output bytes for five public and five deterministically permuted inputs. RISC-V firmware compiled and linked. Standalone Vivado synth/impl passed at 75 MHz: setup WNS +0.058 ns, hold WHS +0.010 ns, 28,750 LUT, 30,239 FF, 21 BRAM tiles, unchanged from previous hardware. See `reports/attention_prune_2026-12-11.md`. No board programming; next bottleneck candidate is repeated attention rows through SOFTMAX and P·V BMM, guarded by exact runtime row equality.
 - Pre-board work estimate: 441,216,000 of 3,273,991,168 INT8 GEMM MACs per inference are removed (13.48%), compared with 34.09% fewer helper commands. If GEMM accounts for fraction *f* of board `Invoke()` time and time is MAC-proportional, total time reduction would be `0.1348 × f`; this is conditional, not a board measurement. See the report for assumptions and AXI bandwidth scale.
+- 2026-12-11 row-reuse feature: BatchMatMul copies a previously computed output row only after byte-exact runtime comparison of input vectors. Five public and five permuted inputs match the previous version exactly. Five-sample BatchMatMul GEMM commands fall 50,000 → 11,750, total GEMM commands 72,510 → 34,260, and x86 host TSC 5.309B → 5.204B. RISC-V firmware built and linked successfully. See `reports/attention_row_reuse_2026-12-11.md`. No board programming today per user request.
