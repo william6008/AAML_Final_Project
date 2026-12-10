@@ -16,6 +16,7 @@ limitations under the License.
 #define TENSORFLOW_LITE_KERNELS_INTERNAL_REFERENCE_INTEGER_OPS_FULLY_CONNECTED_H_
 
 #include <algorithm>
+#include <cstring>
 
 #include "gemm.h"
 #include "tensorflow/lite/kernels/internal/common.h"
@@ -52,6 +53,13 @@ inline void FullyConnectedPerChannel(
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
   for (int b = 0; b < batches; ++b) {
+    if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
+        std::memcmp(input_data + b * accum_depth,
+                    input_data + (b - 1) * accum_depth, accum_depth) == 0) {
+      std::memcpy(output_data + b * output_depth,
+                  output_data + (b - 1) * output_depth, output_depth);
+      continue;
+    }
     const int32_t* gemm_acc = aaml_gemm::DotRows(
         input_data + b * accum_depth, filter_data, output_depth,
         accum_depth, input_offset, 0, 1);
@@ -141,6 +149,13 @@ inline void FullyConnected(
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
   for (int b = 0; b < batches; ++b) {
+    if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
+        std::memcmp(input_data + b * accum_depth,
+                    input_data + (b - 1) * accum_depth, accum_depth) == 0) {
+      std::memcpy(output_data + b * output_depth,
+                  output_data + (b - 1) * output_depth, output_depth);
+      continue;
+    }
     const int32_t* gemm_acc = aaml_gemm::DotRows(
         input_data + b * accum_depth, filter_data, output_depth,
         accum_depth, input_offset, filter_offset, 1);
