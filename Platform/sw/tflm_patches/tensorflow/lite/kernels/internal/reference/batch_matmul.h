@@ -17,6 +17,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include "gemm.h"
 #include "tensorflow/lite/kernels/internal/common.h"
@@ -262,6 +263,16 @@ inline void BatchMatMul(const FullyConnectedParams& params,
 
         aaml_gemm::InvalidateMatrixCache();
         for (int j = 0; j < rhs_cols; ++j) {
+          // Identical input rows have identical accumulators and requantized
+          // outputs. Check the actual data on every invocation so this also
+          // remains correct when attention weights change with the input.
+          if (j > 0 && lhs_rows >= 16 && accum_depth >= 16 &&
+              std::memcmp(rhs_ptr2 + j * accum_depth, rhs_ptr2,
+                          accum_depth * sizeof(T)) == 0) {
+            std::memcpy(out_ptr + j * lhs_rows, out_ptr,
+                        lhs_rows * sizeof(T));
+            continue;
+          }
           const int32_t* gemm_acc = batch_matmul::TryDotRows(
               rhs_ptr2 + j * accum_depth, lhs_ptr2, lhs_rows, accum_depth,
               input_offset, filter_offset);
