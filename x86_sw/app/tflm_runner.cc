@@ -12,6 +12,7 @@
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/schema/schema_generated.h"
 #include "tflm_ops.h"
+#include "gemm.h"
 
 extern void reset_profile_state();
 extern void print_profile_summary();
@@ -44,6 +45,7 @@ void print_duration(uint64_t cycles) {
 void tflm_run_inference(void) {
   reset_profile_state();
   reset_op_profile();
+  aaml_gemm::profile() = aaml_gemm::Profile{};
 
   printf("\n=== TFLM Functional Verification ===\n");
   printf("Model: %s (%d bytes)\n", MODEL_NAME, g_model_len);
@@ -117,6 +119,13 @@ void tflm_run_inference(void) {
 
   print_profile_summary();
   print_op_profile();
+  const aaml_gemm::Profile& gemm_profile = aaml_gemm::profile();
+  printf("GEMM commands: %" PRIu64 " (FC=%" PRIu64
+         ", BatchMatMul=%" PRIu64 ", packed matrix=%" PRIu64
+         ", fallback=%" PRIu64 ")\n",
+         gemm_profile.commands, gemm_profile.fully_connected,
+         gemm_profile.batch_matmul, gemm_profile.packed_matrix,
+         gemm_profile.fallback);
   if (sample_count > 1) {
     printf("\nTotal for %u samples:\n", (unsigned)sample_count);
     print_duration(total_cycles);

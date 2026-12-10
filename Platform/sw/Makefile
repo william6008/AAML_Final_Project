@@ -61,7 +61,8 @@ SYSCALLS_SRC := $(RUNTIME_DIR)/syscalls.c
 SYSCALLS_OBJ := $(TFLM_OBJ_DIR)/$(RUNTIME_DIR)/syscalls.o
 
 # RISC-V Compiled Params
-ARCH_FLAGS   := -march=rv32im -mabi=ilp32 -mcmodel=medany
+# Modern RISC-V assemblers require Zicsr to be named for mcycle reads.
+ARCH_FLAGS   := -march=rv32im_zicsr -mabi=ilp32 -mcmodel=medany
 DEFINES      := $(APP_DEFINES)
 ifeq ($(TFLM_MODEL_ENABLED),1)
 DEFINES      += -DTFLM_MODEL_ENABLED=1 \
@@ -80,7 +81,7 @@ APP_CXXFLAGS  := $(CXXFLAGS) $(DEFINES)
 LDFLAGS       := $(ARCH_FLAGS) -T $(LINKER_SCRIPT) -nostartfiles -Wl,--gc-sections -Wl,--no-relax
 LDLIBS        := -lm -lstdc++ -lc
 
-INCLUDES := -I. -I$(APP_SRC_DIR) -I$(PROJECT_SRC_DIR) -I$(GEN_DIR) -I$(MICRO_SRC_DIR) \
+INCLUDES := -I. -I$(APP_SRC_DIR) -I$(PROJECT_SRC_DIR) -I../../gemm -I$(GEN_DIR) -I$(MICRO_SRC_DIR) \
             -I$(MICRO_SRC_DIR)/third_party/flatbuffers/include \
             -I$(MICRO_SRC_DIR)/third_party/gemmlowp \
             -I$(MICRO_SRC_DIR)/third_party/ruy

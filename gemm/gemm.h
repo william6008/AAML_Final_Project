@@ -1,0 +1,170 @@
+#ifndef AAML_GEMM_GEMM_H_
+#define AAML_GEMM_GEMM_H_
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "cbo.h"
+#include "cfu.h"
+
+namespace aaml_gemm {
+
+struct Profile {
+  uint64_t commands;
+  uint64_t fully_connected;
+  uint64_t batch_matmul;
+  uint64_t packed_matrix;
+  uint64_t fallback;
+};
+
+inline Profile& profile() {
+  static Profile state = {};
+  return state;
+}
+
+struct MatrixCache {
+  alignas(32) int8_t packed[131072];
+  const int8_t* original;
+  int rows;
+  int depth;
+  bool valid;
+  bool is_packed;
+};
+
+inline MatrixCache& matrix_cache() {
+  static MatrixCache state = {};
+  return state;
+}
+
+// Dynamic BatchMatMul inputs may reuse an address with new contents on the
+// next Invoke. The kernel calls this once for each new matrix batch.
+inline void InvalidateMatrixCache() { matrix_cache().valid = false; }
+
+// Compute one GEMM output row against a row-major INT8 matrix. A is one
+// depth-element vector and B has rows rows, each with depth elements.
+// Returned INT32 accumulators exclude bias and requantization.
+inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
+                              int depth, int a_offset, int b_offset,
+                              int source = 0) {
+#if !defined(AAML_GEMM_EMULATE) && !defined(__riscv)
+  // Host baseline builds retain the exact unmodified reference loop.
+  (void)a; (void)b; (void)rows; (void)depth;
+  (void)a_offset; (void)b_offset; (void)source;
+  return nullptr;
+#else
+  if (!a || !b || rows <= 0 || rows > 4096 ||
+      depth <= 0 || depth > 8192 ||
+      a_offset < -256 || a_offset > 255 ||
+      b_offset < -256 || b_offset > 255) {
+    ++profile().fallback;
+    return nullptr;
+  }
+
+  const int padded_depth = (depth + 3) & ~3;
+  const bool pack_a = ((uintptr_t)a & 3u) != 0 || padded_depth != depth;
+  const bool pack_b = ((uintptr_t)b & 3u) != 0 || padded_depth != depth;
+  if (pack_b && (size_t)rows * (size_t)padded_depth > 131072u) {
+    ++profile().fallback;
+    return nullptr;
+  }
+  alignas(32) static int8_t packed_a[8192];
+  alignas(32) static int32_t result[4096];
+
+  const int8_t* input = a;
+  MatrixCache& cache = matrix_cache();
+  const bool reuse_matrix =
+      cache.valid && cache.original == b && cache.rows == rows &&
+      cache.depth == depth && cache.is_packed == pack_b;
+  const int8_t* matrix = pack_b ? cache.packed : b;
+  if (pack_a) {
+    memcpy(packed_a, a, depth);
+    memset(packed_a + depth, 0, padded_depth - depth);
+    input = packed_a;
+  }
+  if (!reuse_matrix) {
+    if (pack_b) {
+      for (int row = 0; row < rows; ++row) {
+        memcpy(cache.packed + row * padded_depth, b + row * depth, depth);
+        memset(cache.packed + row * padded_depth + depth, 0,
+               padded_depth - depth);
+      }
+      ++profile().packed_matrix;
+    }
+    cache.original = b;
+    cache.rows = rows;
+    cache.depth = depth;
+    cache.is_packed = pack_b;
+    cache.valid = true;
+  }
+
+#if defined(AAML_GEMM_EMULATE)
+  for (int row = 0; row < rows; ++row) {
+    int32_t acc = 0;
+    for (int k = 0; k < padded_depth; ++k) {
+      acc += (int32_t(input[k]) + a_offset) *
+             (int32_t(matrix[row * padded_depth + k]) + b_offset);
+    }
+    result[row] = acc;
+  }
+#elif defined(__riscv)
+  // CPU and NPU access the same DDR through different caches/AXI masters.
+  // Flush all source lines and discard stale result lines around the DMA.
+  const uintptr_t a_first = (uintptr_t)input & ~(uintptr_t)31;
+  const uintptr_t a_last =
+      ((uintptr_t)input + padded_depth + 31u) & ~(uintptr_t)31;
+  for (uintptr_t p = a_first; p < a_last; p += 32)
+    cbo_clean((const void*)p);
+
+  if (!reuse_matrix) {
+    const uintptr_t b_first = (uintptr_t)matrix & ~(uintptr_t)31;
+    const uintptr_t b_last =
+        ((uintptr_t)matrix + (size_t)rows * padded_depth + 31u) &
+        ~(uintptr_t)31;
+    for (uintptr_t p = b_first; p < b_last; p += 32)
+      cbo_clean((const void*)p);
+  }
+
+  const uintptr_t c_first = (uintptr_t)result;
+  const uintptr_t c_last =
+      (c_first + (size_t)rows * sizeof(int32_t) + 31u) & ~(uintptr_t)31;
+  for (uintptr_t p = c_first; p < c_last; p += 32)
+    cbo_clean((const void*)p);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+
+  (void)cfu_op3_hw(0, (uintptr_t)input, (uintptr_t)matrix);
+  (void)cfu_op3_hw(1, (uintptr_t)result,
+                   ((uint32_t)rows << 16) | (uint32_t)padded_depth);
+  (void)cfu_op3_hw(2, (uint32_t)a_offset, (uint32_t)b_offset);
+  const uint32_t status = cfu_op3_hw(3, 0, 0);
+  if (status != 0) {
+    ++profile().fallback;
+    return nullptr;
+  }
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  for (uintptr_t p = c_first; p < c_last; p += 32)
+    cbo_invalidate((const void*)p);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+#else
+  return nullptr;
+#endif
+
+  // Zero-padded lanes contribute a_offset*b_offset; remove only that
+  // artificial contribution. Valid model elements retain reference order.
+  const int32_t tail_correction =
+      (padded_depth - depth) * a_offset * b_offset;
+  if (tail_correction != 0) {
+    for (int row = 0; row < rows; ++row)
+      result[row] -= tail_correction;
+  }
+  ++profile().commands;
+  if (source == 1) ++profile().fully_connected;
+  if (source == 2) ++profile().batch_matmul;
+  return result;
+#endif
+}
+
+}  // namespace aaml_gemm
+
+#endif  // AAML_GEMM_GEMM_H_
