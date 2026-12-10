@@ -5,15 +5,19 @@ XXD      := xxd
 MODEL    := models/bert_medium_int8.tflite
 PROFILE  := models/bert_stream_fe_profile.cc
 TFLM     := ../tflite-micro
-BUILD    := build
+GEMM_EMULATE ?= 0
+BUILD    := $(if $(filter 1,$(GEMM_EMULATE)),build-gemm-emulate,build)
 TFLM_SRC := $(BUILD)/src
 OBJ      := $(BUILD)/obj
 
-CPPFLAGS := -Iapp -Iproject -Icustom -I$(BUILD)/generated -I$(TFLM_SRC) \
+CPPFLAGS := -Iapp -Iproject -Icustom -I../gemm -I$(BUILD)/generated -I$(TFLM_SRC) \
             -I$(TFLM_SRC)/third_party/flatbuffers/include \
             -I$(TFLM_SRC)/third_party/gemmlowp -I$(TFLM_SRC)/third_party/ruy \
             -DTFLM_MODEL_ENABLED=1 -DTENSOR_ARENA_SIZE=8000000 \
             -DMODEL_NAME=\"bert_medium_int8.tflite\"
+ifeq ($(GEMM_EMULATE),1)
+CPPFLAGS += -DAAML_GEMM_EMULATE=1
+endif
 CXXFLAGS := -O2 -std=c++11 -fno-rtti -fno-exceptions -fpermissive -MMD -MP
 CFLAGS   := -O2 -MMD -MP
 
@@ -38,11 +42,12 @@ all: prepare
 
 prepare: $(BUILD)/src.stamp $(BUILD)/generated/model_data.h
 
-$(BUILD)/src.stamp: $(shell find tflm_patches -type f)
+$(BUILD)/src.stamp: $(shell find tflm_patches ../Platform/sw/tflm_patches -type f)
 	@mkdir -p $(TFLM_SRC)
 	@if [ ! -d $(TFLM_SRC)/tensorflow ]; then \
 		cp -a $(TFLM)/tensorflow $(TFLM)/third_party $(TFLM_SRC)/; \
 	fi
+	@cp -R ../Platform/sw/tflm_patches/. $(TFLM_SRC)/
 	@cp -R tflm_patches/. $(TFLM_SRC)/
 	@touch $@
 
