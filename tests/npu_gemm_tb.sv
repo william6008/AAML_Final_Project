@@ -142,6 +142,7 @@ module npu_gemm_tb;
     integer i, j, av, bv;
     reg [31:0] result;
     integer start_cycle;
+    integer main_cycles;
 
     initial begin
         for (i = 0; i < 8192; i = i + 1) mem[i] = 0;
@@ -172,8 +173,21 @@ module npu_gemm_tb;
                 $fatal(1, "row %0d got %0d expected %0d", j,
                        $signed(mem[(C >> 2) + j]), expected[j]);
         end
+        main_cycles = cycle - start_cycle;
+        mem[A >> 2] = 32'h04030201;
+        mem[B >> 2] = 32'h08070605;
+        command(3, 0, A, B, result);
+        command(3, 1, C, {16'd1, 16'd4}, result);
+        command(3, 2, 0, 0, result);
+        command(3, 3, 0, 0, result);
+        if (result !== 0 || mem[C >> 2] !== 32'd70)
+            $fatal(1, "short K=4 GEMM failed: status=%0d value=%0d",
+                   result, mem[C >> 2]);
+        command(3, 1, C, {16'd1, 16'd0}, result);
+        command(3, 3, 0, 0, result);
+        if (result !== 1) $fatal(1, "invalid K was not rejected");
         $display("PASS scalar + GEMM: N=%0d K=%0d cycles=%0d",
-                 N, K, cycle - start_cycle);
+                 N, K, main_cycles);
         $finish;
     end
 endmodule

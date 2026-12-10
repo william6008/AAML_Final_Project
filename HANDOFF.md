@@ -38,3 +38,5 @@ Updated: 2026-12-10 (Asia/Taipei)
 - Initial RISC-V firmware build linked successfully with `TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` and `_zicsr` architecture flag; rebuild after the latest header edits.
 - `Platform/sw/project.mk` is required for the custom 8 MB arena and model selection and must be force-added with `git add -f`.
 - Final RISC-V firmware rebuild and bootloader build succeeded. Next: Vivado timing/board run and actual cycle profiling.
+- `make prog TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` started at about 14:48 Asia/Taipei on 2026-12-10. Vivado 2024.1 is running synth/impl. Respect the requested roughly five-minute check interval for long jobs.
+- RTL bench additionally verifies K=4, invalid K=0, and independent AW/W backpressure. The test passes after these additions.
