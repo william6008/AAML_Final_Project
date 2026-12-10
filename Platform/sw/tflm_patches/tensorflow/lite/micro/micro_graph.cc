@@ -29,7 +29,9 @@ limitations under the License.
 namespace tflite {
 namespace {
 
-enum PruneAction : uint8_t { kInvoke = 0, kSkip = 1, kFillConstant = 2 };
+enum PruneAction : uint8_t {
+  kInvoke = 0, kSkip = 1, kFillConstant = 2, kFirstRowFC = 3
+};
 
 // Only pure operators may be removed when their outputs are no longer read.
 bool CanSkipUnusedOperator(int builtin_code) {
@@ -95,6 +97,98 @@ bool ConstantInt8Mul(const Model* model, const SubGraph* graph,
     }
   }
   return false;
+}
+
+bool TensorShapeIs(const Tensor* tensor, int a, int b, int c = -1) {
+  const auto* shape = tensor->shape();
+  if (!shape || shape->size() != (c < 0 ? 2u : 3u) ||
+      shape->Get(0) != a || shape->Get(1) != b) return false;
+  return c < 0 || shape->Get(2) == c;
+}
+
+bool ConstantInt32Is(const Model* model, const SubGraph* graph, int tensor_id,
+                     const int32_t* expected, size_t count) {
+  const Tensor* tensor = graph->tensors()->Get(tensor_id);
+  if (tensor->type() != TensorType_INT32 || tensor->is_variable()) return false;
+  const Buffer* buffer = model->buffers()->Get(tensor->buffer());
+  if (!buffer->data() || buffer->data()->size() != count * sizeof(int32_t))
+    return false;
+  int32_t value;
+  for (size_t i = 0; i < count; ++i) {
+    memcpy(&value, buffer->data()->Data() + i * sizeof(int32_t),
+           sizeof(int32_t));
+    if (value != expected[i]) return false;
+  }
+  return true;
+}
+
+// This exact model tail is row-separable up to the final first-row slice.
+// Check its topology, tensor shapes, reduction axis and slice parameters at
+// Prepare. A changed model takes the ordinary full-row execution path.
+bool HasClsOnlyFfnTail(const Model* model, const SubGraph* graph) {
+  if (model->subgraphs()->size() != 1 ||
+      graph->operators()->size() != 358 || graph->tensors()->size() != 508 ||
+      !graph->outputs() || graph->outputs()->size() != 1 ||
+      graph->outputs()->Get(0) != 507) return false;
+
+  struct TailOp {
+    int code;
+    int input_count;
+    int inputs[4];
+  };
+  static const TailOp kTail[] = {
+      {BuiltinOperator_FULLY_CONNECTED, 3, {489, 18, 17}},
+      {BuiltinOperator_FULLY_CONNECTED, 3, {490, 16, 15}},
+      {BuiltinOperator_ADD, 2, {491, 489}},
+      {BuiltinOperator_MEAN, 2, {492, 3}},
+      {BuiltinOperator_SQUARED_DIFFERENCE, 2, {492, 493}},
+      {BuiltinOperator_MEAN, 2, {494, 3}},
+      {BuiltinOperator_ADD, 2, {495, 145}},
+      {BuiltinOperator_RSQRT, 1, {496}},
+      {BuiltinOperator_MUL, 2, {497, 14}},
+      {BuiltinOperator_MUL, 2, {492, 498}},
+      {BuiltinOperator_MUL, 2, {493, 498}},
+      {BuiltinOperator_SUB, 2, {13, 500}},
+      {BuiltinOperator_ADD, 2, {499, 501}},
+      {BuiltinOperator_STRIDED_SLICE, 4, {502, 7, 8, 9}},
+      {BuiltinOperator_FULLY_CONNECTED, 3, {503, 12, 11}},
+      {BuiltinOperator_TANH, 1, {504}},
+      {BuiltinOperator_FULLY_CONNECTED, 3, {505, 10, -1}},
+      {BuiltinOperator_DEQUANTIZE, 1, {506}},
+  };
+  for (size_t n = 0; n < sizeof(kTail) / sizeof(kTail[0]); ++n) {
+    const Operator* op = graph->operators()->Get(340 + n);
+    const auto* code = model->operator_codes()->Get(op->opcode_index());
+    if (code->builtin_code() != kTail[n].code || !op->inputs() ||
+        op->inputs()->size() != static_cast<unsigned>(kTail[n].input_count) ||
+        !op->outputs() || op->outputs()->size() != 1 ||
+        op->outputs()->Get(0) != static_cast<int>(490 + n)) return false;
+    for (int j = 0; j < kTail[n].input_count; ++j)
+      if (op->inputs()->Get(j) != kTail[n].inputs[j]) return false;
+  }
+
+  const auto* tensors = graph->tensors();
+  if (!TensorShapeIs(tensors->Get(489), 1, 125, 512) ||
+      !TensorShapeIs(tensors->Get(490), 1, 125, 2048) ||
+      !TensorShapeIs(tensors->Get(491), 1, 125, 512) ||
+      !TensorShapeIs(tensors->Get(502), 1, 125, 512) ||
+      !TensorShapeIs(tensors->Get(503), 1, 512) ||
+      tensors->Get(490)->type() != TensorType_INT8 ||
+      tensors->Get(491)->type() != TensorType_INT8) return false;
+
+  const int32_t axis[] = {2};
+  const int32_t begin[] = {0, 0, 0};
+  const int32_t end[] = {0, 1, 512};
+  const int32_t stride[] = {1, 1, 1};
+  if (!ConstantInt32Is(model, graph, 3, axis, 1) ||
+      !ConstantInt32Is(model, graph, 7, begin, 3) ||
+      !ConstantInt32Is(model, graph, 8, end, 3) ||
+      !ConstantInt32Is(model, graph, 9, stride, 3)) return false;
+  const auto* slice = graph->operators()->Get(353)
+                          ->builtin_options_as_StridedSliceOptions();
+  return slice && slice->begin_mask() == 5 && slice->end_mask() == 5 &&
+         slice->shrink_axis_mask() == 2 && slice->ellipsis_mask() == 0 &&
+         slice->new_axis_mask() == 0;
 }
 
 const char* OpNameFromRegistration(const TfLiteRegistration* registration) {
@@ -249,6 +343,23 @@ TfLiteStatus MicroGraph::BuildPrunePlan(int subgraph_idx) {
       if (id >= 0) needed[id] = 1;
     }
   }
+
+  if (subgraph_idx == 0 && HasClsOnlyFfnTail(model_, graph) &&
+      plan.actions[340] == kInvoke && plan.actions[341] == kInvoke) {
+    for (int n = 0; n < 2; ++n) {
+      plan.first_row_fc_shapes[n] = static_cast<TfLiteIntArray*>(
+          context_->AllocatePersistentBuffer(
+              context_, TfLiteIntArrayGetSizeInBytes(3)));
+      if (!plan.first_row_fc_shapes[n]) return kTfLiteOk;
+      auto* dims = plan.first_row_fc_shapes[n];
+      dims->size = 3;
+      dims->data[0] = 1;
+      dims->data[1] = 1;
+      dims->data[2] = (n == 0 ? 2048 : 512);
+    }
+    plan.actions[340] = kFirstRowFC;
+    plan.actions[341] = kFirstRowFC;
+  }
   return kTfLiteOk;
 }
 
@@ -318,7 +429,17 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
 #endif
 
     TFLITE_DCHECK(registration->invoke);
+    TfLiteEvalTensor* limited_output = nullptr;
+    TfLiteIntArray* original_shape = nullptr;
+    if (plan.actions[i] == kFirstRowFC) {
+      const Operator* op = subgraphs_->Get(subgraph_idx)->operators()->Get(i);
+      const int output_id = op->outputs()->Get(0);
+      limited_output = &subgraph_allocations_[subgraph_idx].tensors[output_id];
+      original_shape = limited_output->dims;
+      limited_output->dims = plan.first_row_fc_shapes[i - 340];
+    }
     TfLiteStatus invoke_status = registration->invoke(context_, node);
+    if (limited_output) limited_output->dims = original_shape;
 
     // All TfLiteTensor structs used in the kernel are allocated from temp
     // memory in the allocator. This creates a chain of allocations in the
