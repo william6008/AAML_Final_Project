@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace and current branch: `codex/gemm-workspace`. The completed attention and SOFTMAX row-reuse features have been merged.
+- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/fc-row-reuse`. The completed attention and SOFTMAX row-reuse features have been merged.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Use the updated operator profile to select the next optimization. FULLY_CONNECTED now dominates host TSC; test whether identical input rows permit exact runtime reuse. The last encoder layer's [CLS]-only output is another candidate, but its row-liveness and tensor-shape handling need a complete proof before implementation.
+1. Merge the validated `codex/fc-row-reuse` feature into the workspace. Then investigate the last encoder layer's [CLS]-only output; its row-liveness and tensor-shape handling need a complete proof before implementation.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
@@ -65,3 +65,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - Pre-board work estimate: 441,216,000 of 3,273,991,168 INT8 GEMM MACs per inference are removed (13.48%), compared with 34.09% fewer helper commands. If GEMM accounts for fraction *f* of board `Invoke()` time and time is MAC-proportional, total time reduction would be `0.1348 × f`; this is conditional, not a board measurement. See the report for assumptions and AXI bandwidth scale.
 - 2026-12-11 row-reuse feature: BatchMatMul copies a previously computed output row only after byte-exact runtime comparison of input vectors. Five public and five permuted inputs match the previous version exactly. Five-sample BatchMatMul GEMM commands fall 50,000 → 11,750, total GEMM commands 72,510 → 34,260, and x86 host TSC 5.309B → 5.204B. RISC-V firmware built and linked successfully. See `reports/attention_row_reuse_2026-12-11.md`. No board programming today per user request.
 - 2026-12-11 SOFTMAX row-reuse feature: quantized SOFTMAX copies the first row's output after exact runtime input-row comparison. Five public and five permuted x86 inputs match the prior version byte for byte. SOFTMAX TSC 684.8M → 24.4M; total five-sample host TSC 5.204B → 4.476B. RISC-V firmware built and linked successfully. See `reports/softmax_row_reuse_2026-12-11.md`. No board programming today.
+- 2026-12-11 FullyConnected row-reuse feature: INT8 FC copies the previous output row only after byte-exact equality of adjacent input rows. Five public and five permuted x86 inputs match the previous workspace exactly. FC commands 22,510 → 18,775; total GEMM commands 34,260 → 30,525; host TSC 4.476B → 4.247B. RISC-V firmware built and linked successfully. See `reports/fc_row_reuse_2026-12-11.md`. No board programming today.
