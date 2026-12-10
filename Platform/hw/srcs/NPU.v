@@ -73,7 +73,9 @@ module NPU (
     reg [11:0] word_count_r, word_index_r;
     reg [31:0] a_words [0:2047];
     reg [31:0] a_word_r, b_word_r;
-    reg mac_valid_r;
+    reg mac_valid_r, product_valid_r, sum_valid_r;
+    reg signed [19:0] p0_r, p1_r, p2_r, p3_r;
+    reg signed [21:0] lane_sum_r;
     reg [31:0] accum_r;
     reg aw_sent_r, w_sent_r;
     reg axi_error_r;
@@ -93,9 +95,9 @@ module NPU (
     wire signed [19:0] p2 = a2 * b2;
     wire signed [19:0] p3 = a3 * b3;
     wire signed [21:0] lane_sum =
-        $signed({{2{p0[19]}}, p0}) + $signed({{2{p1[19]}}, p1}) +
-        $signed({{2{p2[19]}}, p2}) + $signed({{2{p3[19]}}, p3});
-    wire [31:0] lane_sum_ext = {{10{lane_sum[21]}}, lane_sum};
+        $signed({{2{p0_r[19]}}, p0_r}) + $signed({{2{p1_r[19]}}, p1_r}) +
+        $signed({{2{p2_r[19]}}, p2_r}) + $signed({{2{p3_r[19]}}, p3_r});
+    wire [31:0] lane_sum_ext = {{10{lane_sum_r[21]}}, lane_sum_r};
 
     wire [11:0] words_remaining = word_count_r - word_index_r;
     wire [31:0] next_read_addr =
@@ -171,12 +173,32 @@ module NPU (
             word_index_r <= 0;
             b_word_r <= 0;
             mac_valid_r <= 0;
+            product_valid_r <= 0;
+            sum_valid_r <= 0;
+            p0_r <= 0;
+            p1_r <= 0;
+            p2_r <= 0;
+            p3_r <= 0;
+            lane_sum_r <= 0;
             accum_r <= 0;
             aw_sent_r <= 0;
             w_sent_r <= 0;
             axi_error_r <= 0;
         end else begin
             NPU_done <= 1'b0;
+            // Register each MAC stage so a BRAM read, four products, their
+            // sum, and the accumulator never share one timing path.
+            mac_valid_r <= 1'b0;
+            product_valid_r <= mac_valid_r;
+            sum_valid_r <= product_valid_r;
+            if (mac_valid_r) begin
+                p0_r <= p0;
+                p1_r <= p1;
+                p2_r <= p2;
+                p3_r <= p3;
+            end
+            if (product_valid_r) lane_sum_r <= lane_sum;
+            if (sum_valid_r) accum_r <= accum_r + lane_sum_ext;
             case (state_r)
                 IDLE: if (NPU_start) begin
                     NPU_out <= 0;
@@ -221,6 +243,8 @@ module NPU (
                                         c_addr_r <= c_base_r;
                                         accum_r <= 0;
                                         mac_valid_r <= 0;
+                                        product_valid_r <= 0;
+                                        sum_valid_r <= 0;
                                         axi_error_r <= 0;
                                         state_r <= A_ADDR;
                                     end
@@ -259,8 +283,6 @@ module NPU (
 
                 B_ADDR: if (M_AXI_ARREADY) state_r <= B_DATA;
                 B_DATA: begin
-                    if (mac_valid_r) accum_r <= accum_r + lane_sum_ext;
-                    mac_valid_r <= 1'b0;
                     if (M_AXI_RVALID) begin
                         b_word_r <= M_AXI_RDATA;
                         mac_valid_r <= 1'b1;
@@ -270,14 +292,14 @@ module NPU (
                     end
                 end
                 B_FLUSH: begin
-                    if (mac_valid_r) accum_r <= accum_r + lane_sum_ext;
-                    mac_valid_r <= 1'b0;
-                    if (word_index_r == word_count_r) begin
-                        aw_sent_r <= 0;
-                        w_sent_r <= 0;
-                        state_r <= WRITE_SEND;
-                    end else begin
-                        state_r <= B_ADDR;
+                    if (!mac_valid_r && !product_valid_r && !sum_valid_r) begin
+                        if (word_index_r == word_count_r) begin
+                            aw_sent_r <= 0;
+                            w_sent_r <= 0;
+                            state_r <= WRITE_SEND;
+                        end else begin
+                            state_r <= B_ADDR;
+                        end
                     end
                 end
                 WRITE_SEND: begin

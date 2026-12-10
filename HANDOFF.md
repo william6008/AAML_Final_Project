@@ -18,9 +18,10 @@ Updated: 2026-12-10 (Asia/Taipei)
 
 ## Next actions
 
-1. Characterize the INT8 fully connected and batch matmul kernels and their tensor layouts.
-2. Implement a shared GEMM datapath and integrate it through the existing NPU interface.
-3. Test RTL and x86 functional equivalence, then run the board workflow when justified.
+1. Verify the new pipelined MAC in full SoC implementation, targeting nonnegative post-route slack at 75 MHz.
+2. Use the original `make run` flow on the connected board and collect accuracy and mcycle measurements.
+3. Investigate measured FPGA bottlenecks, then optimize in a new feature branch.
+4. Merge the completed GEMM feature into `codex/gemm-workspace` after validation.
 
 ## Known evidence
 
@@ -43,3 +44,8 @@ Updated: 2026-12-10 (Asia/Taipei)
 - At the roughly 14:58 check, synthesis completed, implementation entered `opt_design`, and DRC had zero errors. Wait for the post-route timing report before concluding the 75 MHz build is valid.
 - `make prog` failed at placement around 15:00. Synthesized utilization: 95,444 FF, 49,193 LUT, 19 BRAM tiles, 4 DSP. Likely cause: 2048x32 A-vector RAM mapped into 65,536 FF. No bitstream or board programming occurred. Fix RAM inference and rerun.
 - Cause confirmed in Vivado synthesis log: asynchronous-reset RAM process. NPU RAM ports now use a clock-only process; RTL simulation passes. Out-of-context NPU synthesis reports 453 FF, 938 LUT, two BRAM tiles. Next run full `make prog` again.
+- Second `make prog` started around 15:04 Asia/Taipei. It is running full synth/impl with the BRAM fix; check at roughly five-minute intervals.
+- At about 15:09, full SoC synthesis passed with 29,798 FF, 29,529 LUT, and 21 BRAM tiles. Implementation and timing remain pending.
+- At about 15:14, placement and physical optimization passed; routing began. Pre-route DRC: zero errors, one warning. Keep waiting for post-route slack and programming result.
+- Second `make prog` completed and programmed the board. Post-route: 28,895 LUT, 30,136 FF, 21 BRAM tiles; WNS -5.054 ns at 75 MHz, so it is not yet spec-compliant. Actual worst setup path is inside NPU, from A-vector BRAM to `accum_r[31]`: 18.263 ns data delay against 13.333 ns period. An earlier reading of the report's MIG path was incorrect; that path has positive slack.
+- NPU MAC is now split into product, lane-sum, and accumulator register stages. RTL simulation passes scalar and GEMM including backpressure and boundary checks, 1333 idealized cycles for N=3, K=1032. Full implementation and board validation of this change are pending.
