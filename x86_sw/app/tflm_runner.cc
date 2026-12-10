@@ -45,6 +45,7 @@ void print_duration(uint64_t cycles) {
 void tflm_run_inference(void) {
   reset_profile_state();
   reset_op_profile();
+  aaml_gemm::profile() = aaml_gemm::Profile{};
 
   printf("\n=== TFLM Functional Verification ===\n");
   printf("Model: %s (%d bytes)\n", MODEL_NAME, g_model_len);

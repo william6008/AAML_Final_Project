@@ -140,6 +140,15 @@ module NPU (
         M_AXI_ARVALID = (state_r == A_ADDR || state_r == B_ADDR);
     end
 
+    // Keep the RAM ports in a clock-only process. Vivado cannot infer BRAM
+    // when the memory shares the asynchronous reset process below.
+    always @(posedge clk) begin
+        if (state_r == A_DATA && M_AXI_RVALID)
+            a_words[word_index_r[10:0]] <= M_AXI_RDATA;
+        if (state_r == B_DATA && M_AXI_RVALID)
+            a_word_r <= a_words[word_index_r[10:0]];
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state_r <= IDLE;
@@ -160,7 +169,6 @@ module NPU (
             b_offset_r <= 0;
             word_count_r <= 0;
             word_index_r <= 0;
-            a_word_r <= 0;
             b_word_r <= 0;
             mac_valid_r <= 0;
             accum_r <= 0;
@@ -237,7 +245,6 @@ module NPU (
 
                 A_ADDR: if (M_AXI_ARREADY) state_r <= A_DATA;
                 A_DATA: if (M_AXI_RVALID) begin
-                    a_words[word_index_r[10:0]] <= M_AXI_RDATA;
                     if (M_AXI_RRESP != 2'b00) axi_error_r <= 1'b1;
                     word_index_r <= word_index_r + 12'd1;
                     if (M_AXI_RLAST) begin
@@ -255,7 +262,6 @@ module NPU (
                     if (mac_valid_r) accum_r <= accum_r + lane_sum_ext;
                     mac_valid_r <= 1'b0;
                     if (M_AXI_RVALID) begin
-                        a_word_r <= a_words[word_index_r[10:0]];
                         b_word_r <= M_AXI_RDATA;
                         mac_valid_r <= 1'b1;
                         if (M_AXI_RRESP != 2'b00) axi_error_r <= 1'b1;

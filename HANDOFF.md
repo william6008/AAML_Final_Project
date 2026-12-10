@@ -40,3 +40,6 @@ Updated: 2026-12-10 (Asia/Taipei)
 - Final RISC-V firmware rebuild and bootloader build succeeded. Next: Vivado timing/board run and actual cycle profiling.
 - `make prog TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` started at about 14:48 Asia/Taipei on 2026-12-10. Vivado 2024.1 is running synth/impl. Respect the requested roughly five-minute check interval for long jobs.
 - RTL bench additionally verifies K=4, invalid K=0, and independent AW/W backpressure. The test passes after these additions.
+- At the roughly 14:58 check, synthesis completed, implementation entered `opt_design`, and DRC had zero errors. Wait for the post-route timing report before concluding the 75 MHz build is valid.
+- `make prog` failed at placement around 15:00. Synthesized utilization: 95,444 FF, 49,193 LUT, 19 BRAM tiles, 4 DSP. Likely cause: 2048x32 A-vector RAM mapped into 65,536 FF. No bitstream or board programming occurred. Fix RAM inference and rerun.
+- Cause confirmed in Vivado synthesis log: asynchronous-reset RAM process. NPU RAM ports now use a clock-only process; RTL simulation passes. Out-of-context NPU synthesis reports 453 FF, 938 LUT, two BRAM tiles. Next run full `make prog` again.
