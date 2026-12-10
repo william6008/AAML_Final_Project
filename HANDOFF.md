@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/attention-row-reuse`.
+- Workspace and current branch: `codex/gemm-workspace`. The completed `codex/attention-row-reuse` feature has been merged.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Merge the validated `codex/attention-row-reuse` feature into the workspace, then start a separate feature branch for SOFTMAX row reuse.
+1. Start a separate feature branch for SOFTMAX row reuse. Use exact runtime input-row equality and byte-exact output comparisons, then collect x86 profiling and RISC-V build results before merging.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
