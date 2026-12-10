@@ -18,9 +18,9 @@ Updated: 2026-12-10 (Asia/Taipei)
 
 ## Next actions
 
-1. Use the original `make run` flow on the connected board and collect accuracy and mcycle measurements.
-2. Investigate measured FPGA bottlenecks, then optimize in a new feature branch.
-3. Merge the completed GEMM feature into `codex/gemm-workspace` after validation.
+1. Diagnose the board stall after `crt0` prints `!@#`. Use a separate diagnostic branch and temporary direct-UART markers around `main`, `menu_run`, `menu_print`, and `printf` if needed; remove diagnostic edits before submission. Keep `make run`, `upload.py`, and the menu evaluation flow unchanged.
+2. Once the menu works, run `t` and collect all five public PASS/FAIL and `Invoke()` mcycle values. Hardware inference has **not** yet passed or produced valid cycle data.
+3. Profile the measured FPGA bottleneck in a new feature branch. Merge the GEMM feature into `codex/gemm-workspace` only after board validation.
 
 ## Known evidence
 
@@ -54,3 +54,11 @@ Updated: 2026-12-10 (Asia/Taipei)
 - Attempt 3 completed at 15:37 and programmed the connected board. Post-route setup WNS +0.058 ns, TNS 0, zero setup failing endpoints at 75 MHz; hold WNS +0.010 ns. SoC utilization: 28,750 LUT (45.35%), 30,239 FF (23.85%), 21 BRAM tiles. NPU: 862 LUT, 532 FF, 2 RAMB36. New worst setup path is in CPU D-cache control, from `FSM_sequential_cs_reg[0]` to a D-cache RAM write enable. Board inference/profiling not yet run.
 - Original `make run TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` started after programming. Interactive output is captured in `/tmp/aaml_board_run_20261210.log`; it is currently rebuilding firmware before JTAG upload.
 - First `make run` reached `SYNC` after reprogramming but JTAG upload failed with `Invalid hw_axi handle`: the server retained the old handle after bitstream reconfiguration. No inference ran. Retry uses the original `make run`; after server startup, `/tmp/aaml_reprogram.py` reprograms the existing bitstream and refreshes `::hw_axi` in its Tcl server. The retry is uploading the 42,655,744-byte firmware, about 11% complete, with no error. Log: `/tmp/aaml_board_run_retry.log`.
+
+## Board result and handoff at 2026-12-10 20:00 Asia/Taipei
+
+- The retry uploaded all 42,655,744 bytes, sent `D`, and jumped to `0x60000000`. UART then printed only `!@#` and no menu. These three bytes are intentionally emitted by `Platform/sw/runtime/crt0.s`: `!` before BSS clear, `@` after BSS clear, `#` after `__libc_init_array`, immediately before `call main`. This localizes the stall to `main`/menu startup or later. Log: `/tmp/aaml_board_run_retry.log`.
+- A standalone serial reopen showed an Arty factory LED/GPIO demo, which is not in our firmware. At that point the FPGA had reverted to a design with no JTAG-to-AXI core, confirmed by Vivado `No JTAG-to-AXI Master found`. Do not use that serial probe as evidence that our menu ran. Reprogram the existing `Platform/build/out.bit` before starting `make run` if Vivado reports no `hw_axi`.
+- One more bounded board attempt reprogrammed `out.bit` with the existing `Platform/hw/program.tcl`, then ran original `make run`. The server found JTAG-to-AXI, received `SYNC`, uploaded the entire firmware, and again stopped at `!@#`. Sending `t` through the same open interactive session produced no further output for at least 15 seconds. The trailing `t` may be local terminal echo, so it does not prove the menu accepted the key. Log: `/tmp/aaml_board_round3_retry.log`. The interactive session was stopped afterward.
+- No board accuracy or cycle number is available yet. Do not quote host TSC or RTL simulation cycles as FPGA mcycle.
+- Git: `.gitignore` was changed on `codex/ignore-generated-artifacts` and merged into workspace `codex/gemm-workspace`. The active `codex/gemm-kernel` merged workspace rules. It remains separate from workspace pending board validation. Vivado-generated `.xci` metadata changes were reverted in commit `c67f215`; source AXI settings are unchanged. `Platform/sw/project.mk` remains force-tracked on the GEMM branch for grading.
