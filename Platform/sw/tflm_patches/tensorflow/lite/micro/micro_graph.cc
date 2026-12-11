@@ -125,7 +125,7 @@ bool ConstantInt32Is(const Model* model, const SubGraph* graph, int tensor_id,
 // This exact model tail is row-separable up to the final first-row slice.
 // Check its topology, tensor shapes, reduction axis and slice parameters at
 // Prepare. A changed model takes the ordinary full-row execution path.
-bool HasClsOnlyFfnTail(const Model* model, const SubGraph* graph) {
+bool HasClsOnlyTail(const Model* model, const SubGraph* graph) {
   if (model->subgraphs()->size() != 1 ||
       graph->operators()->size() != 358 || graph->tensors()->size() != 508 ||
       !graph->outputs() || graph->outputs()->size() != 1 ||
@@ -137,6 +137,17 @@ bool HasClsOnlyFfnTail(const Model* model, const SubGraph* graph) {
     int inputs[4];
   };
   static const TailOp kTail[] = {
+      {BuiltinOperator_ADD, 2, {478, 460}},
+      {BuiltinOperator_MEAN, 2, {479, 3}},
+      {BuiltinOperator_SQUARED_DIFFERENCE, 2, {479, 480}},
+      {BuiltinOperator_MEAN, 2, {481, 3}},
+      {BuiltinOperator_ADD, 2, {482, 145}},
+      {BuiltinOperator_RSQRT, 1, {483}},
+      {BuiltinOperator_MUL, 2, {484, 20}},
+      {BuiltinOperator_MUL, 2, {479, 485}},
+      {BuiltinOperator_MUL, 2, {480, 485}},
+      {BuiltinOperator_SUB, 2, {19, 487}},
+      {BuiltinOperator_ADD, 2, {486, 488}},
       {BuiltinOperator_FULLY_CONNECTED, 3, {489, 18, 17}},
       {BuiltinOperator_FULLY_CONNECTED, 3, {490, 16, 15}},
       {BuiltinOperator_ADD, 2, {491, 489}},
@@ -157,24 +168,31 @@ bool HasClsOnlyFfnTail(const Model* model, const SubGraph* graph) {
       {BuiltinOperator_DEQUANTIZE, 1, {506}},
   };
   for (size_t n = 0; n < sizeof(kTail) / sizeof(kTail[0]); ++n) {
-    const Operator* op = graph->operators()->Get(340 + n);
+    const Operator* op = graph->operators()->Get(329 + n);
     const auto* code = model->operator_codes()->Get(op->opcode_index());
     if (code->builtin_code() != kTail[n].code || !op->inputs() ||
         op->inputs()->size() != static_cast<unsigned>(kTail[n].input_count) ||
         !op->outputs() || op->outputs()->size() != 1 ||
-        op->outputs()->Get(0) != static_cast<int>(490 + n)) return false;
+        op->outputs()->Get(0) != static_cast<int>(479 + n)) return false;
     for (int j = 0; j < kTail[n].input_count; ++j)
       if (op->inputs()->Get(j) != kTail[n].inputs[j]) return false;
   }
 
   const auto* tensors = graph->tensors();
-  if (!TensorShapeIs(tensors->Get(489), 1, 125, 512) ||
+  if (!TensorShapeIs(tensors->Get(460), 1, 125, 512) ||
+      !TensorShapeIs(tensors->Get(478), 125, 512) ||
+      !TensorShapeIs(tensors->Get(489), 1, 125, 512) ||
       !TensorShapeIs(tensors->Get(490), 1, 125, 2048) ||
       !TensorShapeIs(tensors->Get(491), 1, 125, 512) ||
       !TensorShapeIs(tensors->Get(502), 1, 125, 512) ||
       !TensorShapeIs(tensors->Get(503), 1, 512) ||
       tensors->Get(490)->type() != TensorType_INT8 ||
       tensors->Get(491)->type() != TensorType_INT8) return false;
+  for (int id = 479; id <= 502; ++id) {
+    const auto* shape = tensors->Get(id)->shape();
+    if (!shape || shape->size() != 3 ||
+        shape->Get(0) != 1 || shape->Get(1) != 125) return false;
+  }
 
   const int32_t axis[] = {2};
   const int32_t begin[] = {0, 0, 0};
@@ -344,7 +362,7 @@ TfLiteStatus MicroGraph::BuildPrunePlan(int subgraph_idx) {
     }
   }
 
-  if (subgraph_idx == 0 && HasClsOnlyFfnTail(model_, graph) &&
+  if (subgraph_idx == 0 && HasClsOnlyTail(model_, graph) &&
       plan.actions[340] == kInvoke && plan.actions[341] == kInvoke) {
     for (int n = 0; n < 2; ++n) {
       plan.first_row_fc_shapes[n] = static_cast<TfLiteIntArray*>(
@@ -357,6 +375,21 @@ TfLiteStatus MicroGraph::BuildPrunePlan(int subgraph_idx) {
       dims->data[1] = 1;
       dims->data[2] = (n == 0 ? 2048 : 512);
     }
+    for (int n = 0; n < 26; ++n) {
+      const int tensor_id = n == 0 ? 460 : 477 + n;
+      TfLiteIntArray* original =
+          subgraph_allocations_[subgraph_idx].tensors[tensor_id].dims;
+      TfLiteIntArray* first_row = static_cast<TfLiteIntArray*>(
+          context_->AllocatePersistentBuffer(
+              context_, TfLiteIntArrayGetSizeInBytes(original->size)));
+      if (!first_row) return kTfLiteOk;
+      memcpy(first_row, original,
+             TfLiteIntArrayGetSizeInBytes(original->size));
+      first_row->data[tensor_id == 478 ? 0 : 1] = 1;
+      plan.cls_tail_original_shapes[n] = original;
+      plan.cls_tail_one_row_shapes[n] = first_row;
+    }
+    plan.cls_tail_one_row_enabled = true;
     plan.actions[340] = kFirstRowFC;
     plan.actions[341] = kFirstRowFC;
   }
@@ -399,8 +432,20 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
     return kTfLiteError;
   }
   uint32_t operators_size = NumSubgraphOperators(model_, subgraph_idx);
+  const PrunePlan& plan = prune_plans_[subgraph_idx];
+  bool cls_tail_shapes_active = false;
+  auto set_cls_tail_shapes = [&](bool first_row) {
+    for (int n = 0; n < 26; ++n) {
+      const int tensor_id = n == 0 ? 460 : 477 + n;
+      subgraph_allocations_[subgraph_idx].tensors[tensor_id].dims =
+          first_row ? plan.cls_tail_one_row_shapes[n]
+                    : plan.cls_tail_original_shapes[n];
+    }
+    cls_tail_shapes_active = first_row;
+  };
   for (size_t i = 0; i < operators_size; ++i) {
-    const PrunePlan& plan = prune_plans_[subgraph_idx];
+    if (i == 329 && plan.cls_tail_one_row_enabled)
+      set_cls_tail_shapes(true);
     if (plan.actions[i] == kSkip) continue;
     if (plan.actions[i] == kFillConstant) {
       const Operator* op = subgraphs_->Get(subgraph_idx)->operators()->Get(i);
@@ -440,6 +485,8 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
     }
     TfLiteStatus invoke_status = registration->invoke(context_, node);
     if (limited_output) limited_output->dims = original_shape;
+    if (i == 353 && cls_tail_shapes_active)
+      set_cls_tail_shapes(false);
 
     // All TfLiteTensor structs used in the kernel are allocated from temp
     // memory in the allocator. This creates a chain of allocations in the
@@ -448,13 +495,16 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
     allocator_->ResetTempAllocations();
 
     if (invoke_status == kTfLiteError) {
+      if (cls_tail_shapes_active) set_cls_tail_shapes(false);
       MicroPrintf("Node %s (number %d) failed to invoke with status %d",
                   OpNameFromRegistration(registration), i, invoke_status);
       return kTfLiteError;
     } else if (invoke_status != kTfLiteOk) {
+      if (cls_tail_shapes_active) set_cls_tail_shapes(false);
       return invoke_status;
     }
   }
+  if (cls_tail_shapes_active) set_cls_tail_shapes(false);
   current_subgraph_index_ = previous_subgraph_idx;
   return kTfLiteOk;
 }
