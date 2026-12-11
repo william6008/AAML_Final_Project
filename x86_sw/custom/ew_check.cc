@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gemm.h"
 #include "model_data.h"
 #include "model_io.h"
 #include "tensorflow/lite/kernels/internal/types.h"
@@ -157,10 +158,14 @@ bool run_once(int sample, bool disable_fast, float* out2) {
   model_io_prepare_input(interpreter.input(0), sample);
   model_io_prepare_input(interpreter.input(1), sample);
   aaml_ew::Disabled() = disable_fast;
+  // The reference run also turns off every GEMM path (DotRows and the FC
+  // block mode), so with GEMM_EMULATE=1 the A/B covers FC/BMM as well.
+  aaml_gemm::control().disabled = disable_fast;
   g_aaml_op_profile.after_node = g_cur ? ab_hook : dump_hook;
   const TfLiteStatus st = interpreter.Invoke();
   g_aaml_op_profile.after_node = nullptr;
   aaml_ew::Disabled() = false;
+  aaml_gemm::control().disabled = 0;
   if (st != kTfLiteOk) return false;
   if (out2) {
     const TfLiteTensor* o = interpreter.output(0);
@@ -196,10 +201,13 @@ int ew_ab(int samples) {
     const bool ok_ref = run_once(s, /*disable_fast=*/true, ref_out);
     g_cur = g_fast;
     memset(aaml_ew::Hits(), 0, 5 * sizeof(uint32_t));
+    aaml_gemm::control().block_calls = 0;
     const bool ok_fast = run_once(s, /*disable_fast=*/false, fast_out);
     const uint32_t* h = aaml_ew::Hits();
     printf("sample %d fast-path hits: add/sub %u (of which LUT counted below), mul %u, sqdiff %u, mean %u, single-value LUT %u\n",
            s, h[0], h[1], h[2], h[3], h[4]);
+    printf("sample %d FC block commands: %u\n", s,
+           aaml_gemm::control().block_calls);
     g_cur = nullptr;
     if (!ok_ref || !ok_fast) {
       printf("sample %d: invoke failed (ref %d fast %d)\n", s, ok_ref, ok_fast);

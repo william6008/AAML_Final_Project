@@ -25,6 +25,78 @@ limitations under the License.
 namespace tflite {
 namespace reference_integer_ops {
 
+namespace fc_block {
+// INT8 FC on the NPU block command: 16 input rows per weight pass.
+// Bit-exact with the per-row loop below: the NPU returns the same INT32
+// accumulator, then bias, requant, offset and clamp run in the same order.
+// A row equal to the previous row copies that row's output, as in the
+// per-row path. Returns false (nothing written) when the shape is not
+// supported, so the caller runs the per-row path.
+template <typename Requant>
+inline bool Run(const int8_t* input_data, const int8_t* filter_data,
+                const int32_t* bias_data, int batches, int output_depth,
+                int accum_depth, int32_t input_offset, int32_t filter_offset,
+                int32_t output_offset, int32_t act_min, int32_t act_max,
+                Requant requant, int8_t* output_data) {
+  constexpr int kRows = aaml_gemm::kBlockRows;
+  if (batches < 2 ||
+      !aaml_gemm::BlockSupported(input_data, accum_depth, filter_data,
+                                 output_depth, accum_depth, input_offset,
+                                 filter_offset))
+    return false;
+  aaml_gemm::BlockPrepareMatrix(filter_data, output_depth, accum_depth);
+  const bool dedup = output_depth >= 16 && accum_depth >= 16;
+  for (int b0 = 0; b0 < batches; b0 += kRows) {
+    const int m_max = std::min(kRows, batches - b0);
+    bool dup[kRows];
+    int m = 0;  // rows sent to the NPU: up to the last non-duplicate row
+    for (int r = 0; r < m_max; ++r) {
+      const int b = b0 + r;
+      dup[r] = dedup && b > 0 &&
+               std::memcmp(input_data + b * accum_depth,
+                           input_data + (b - 1) * accum_depth,
+                           accum_depth) == 0;
+      if (!dup[r]) m = r + 1;
+    }
+    if (m > 0) {
+      const int32_t* acc_block = aaml_gemm::DotRowsBlock(
+          input_data + b0 * accum_depth, accum_depth, m, filter_data,
+          output_depth, accum_depth, input_offset, filter_offset);
+      for (int out_c = 0; out_c < output_depth; ++out_c) {
+        const int32_t bias = bias_data ? bias_data[out_c] : 0;
+        for (int r = 0; r < m; ++r) {
+          if (dup[r]) continue;
+          int32_t acc;
+          if (acc_block) {
+            acc = acc_block[out_c * kRows + r];
+          } else {
+            acc = 0;
+            const int8_t* in = input_data + (b0 + r) * accum_depth;
+            const int8_t* w = filter_data + out_c * accum_depth;
+            for (int d = 0; d < accum_depth; ++d)
+              acc += (w[d] + filter_offset) * (in[d] + input_offset);
+          }
+          if (bias_data) acc += bias;
+          acc = requant(acc, out_c);
+          acc += output_offset;
+          acc = std::max(acc, act_min);
+          acc = std::min(acc, act_max);
+          output_data[out_c + output_depth * (b0 + r)] =
+              static_cast<int8_t>(acc);
+        }
+      }
+    }
+    for (int r = 0; r < m_max; ++r) {
+      if (!dup[r]) continue;
+      const int b = b0 + r;
+      std::memcpy(output_data + b * output_depth,
+                  output_data + (b - 1) * output_depth, output_depth);
+    }
+  }
+  return true;
+}
+}  // namespace fc_block
+
 // For per-channel functions, since it is defined in quantization spec that
 // weights are symmetric
 // (https://www.tensorflow.org/lite/performance/quantization_spec#symmetric_vs_asymmetric),
@@ -52,6 +124,16 @@ inline void FullyConnectedPerChannel(
   const int output_depth = output_shape.Dims(1);
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
+  if (fc_block::Run(
+          input_data, filter_data, bias_data, batches, output_depth,
+          accum_depth, input_offset, 0, output_offset, output_activation_min,
+          output_activation_max,
+          [&](int32_t acc, int c) {
+            return MultiplyByQuantizedMultiplier(acc, output_multiplier[c],
+                                                 output_shift[c]);
+          },
+          output_data))
+    return;
   for (int b = 0; b < batches; ++b) {
     if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
         std::memcmp(input_data + b * accum_depth,
@@ -148,6 +230,16 @@ inline void FullyConnected(
   const int output_depth = output_shape.Dims(output_dim_count - 1);
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
+  if (fc_block::Run(
+          input_data, filter_data, bias_data, batches, output_depth,
+          accum_depth, input_offset, filter_offset, output_offset,
+          output_activation_min, output_activation_max,
+          [&](int32_t acc, int) {
+            return MultiplyByQuantizedMultiplier(acc, output_multiplier,
+                                                 output_shift);
+          },
+          output_data))
+    return;
   for (int b = 0; b < batches; ++b) {
     if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
         std::memcmp(input_data + b * accum_depth,

@@ -6,6 +6,13 @@
 // A is loaded once into inferred block RAM. Each B row is streamed through
 // the same four-lane MAC pipeline. All DDR reads use AXI INCR bursts.
 // The AXI interface, clock, memory map, and existing scalar command are kept.
+//
+// Block mode (O2-A): funct7=4 sets M (1..16 activation rows) and the byte
+// stride between them; funct7=5 runs C[n][m] = dot(A[m][0:K], B[n][0:K]) for
+// all m < M. The M rows of A are loaded once into 16 BRAM banks (K <= 2048
+// bytes), every streamed B word feeds M x 4 MAC lanes, and after each B row
+// the M accumulators are written as one AXI burst of M words to
+// C + 64 * n (a fixed 64-byte output row, so a burst never crosses 4 KiB).
 module NPU (
     input clk,
     input rst_n,
@@ -63,13 +70,18 @@ module NPU (
     localparam WRITE_SEND = 4'd7;
     localparam WRITE_RESP = 4'd8;
     localparam DONE = 4'd9;
+    localparam LA_ADDR = 4'd10;
+    localparam LA_DATA = 4'd11;
+    localparam WB_SEND = 4'd12;
+    localparam BLK_M = 16;
 
     reg [3:0] state_r;
     reg [31:0] scalar_a_r, scalar_b_r, scalar_funct7_r;
     reg [31:0] a_base_r, b_base_r, c_base_r;
     reg [31:0] b_row_addr_r, c_addr_r;
     reg [15:0] n_r, k_r, row_r;
-    reg signed [9:0] a_offset_r, b_offset_r;
+    // Replicated by synthesis: each fans out to the 64 block-mode DSPs.
+    (* max_fanout = 16 *) reg signed [9:0] a_offset_r, b_offset_r;
     reg [11:0] word_count_r, word_index_r;
     reg [31:0] a_words [0:2047];
     reg [31:0] a_word_r, b_word_r;
@@ -79,6 +91,20 @@ module NPU (
     reg [31:0] accum_r;
     reg aw_sent_r, w_sent_r;
     reg axi_error_r;
+    // Block mode state.
+    reg blk_mode_r;
+    reg [4:0] blk_m_r;          // rows in the block, 1..16
+    reg [15:0] blk_stride_r;    // bytes between A rows
+    reg [4:0] la_row_r;         // A row being loaded
+    reg [31:0] la_row_addr_r;
+    reg [4:0] wb_idx_r;         // write beat index
+    reg wb_w_done_r;
+    reg [31:0] blk_a_word_r [0:BLK_M-1];
+    // DSP48 multipliers: in LUTs the BRAM -> offset add -> multiply path
+    // used 13 logic levels (OOC WNS 0.58 ns at 75 MHz).
+    (* use_dsp = "yes" *) reg signed [19:0] bp_r [0:BLK_M-1][0:3];
+    reg signed [21:0] blk_sum_r [0:BLK_M-1];
+    reg [31:0] blk_acc_r [0:BLK_M-1];
 
     // Each packed word contains four signed INT8 lanes. Offsets are the
     // negated tensor zero-points, exactly as in the TFLM reference kernels.
@@ -100,8 +126,15 @@ module NPU (
     wire [31:0] lane_sum_ext = {{10{lane_sum_r[21]}}, lane_sum_r};
 
     wire [11:0] words_remaining = word_count_r - word_index_r;
+    // Clear the block accumulators when a block run starts and before each
+    // following B row (same points where the single-row path clears accum_r).
+    wire blk_clear_acc =
+        (state_r == IDLE && NPU_start && funct3_i[2:0] == 3'd3 &&
+         funct7_i[2:0] == 3'd5) ||
+        (state_r == WRITE_RESP && M_AXI_BVALID && blk_mode_r);
     wire [31:0] next_read_addr =
-        (state_r == A_ADDR ? a_base_r : b_row_addr_r) +
+        (state_r == A_ADDR ? a_base_r :
+         state_r == LA_ADDR ? la_row_addr_r : b_row_addr_r) +
         {18'd0, word_index_r, 2'b00};
     // AXI bursts may not cross a 4 KiB address boundary.
     wire [12:0] bytes_to_page =
@@ -113,7 +146,7 @@ module NPU (
         ({2'b00, burst_words} > words_to_page) ?
         words_to_page[8:0] : burst_words;
     assign M_AXI_ARLEN = safe_burst_words[7:0] - 8'd1;
-    assign M_AXI_AWLEN = 8'd0;
+    assign M_AXI_AWLEN = blk_mode_r ? {3'd0, blk_m_r - 5'd1} : 8'd0;
     assign M_AXI_AWSIZE = 3'b010;
     assign M_AXI_ARSIZE = 3'b010;
     assign M_AXI_AWBURST = 2'b01;
@@ -130,16 +163,73 @@ module NPU (
     assign M_AXI_ARUSER = 16'd0;
     assign M_AXI_WSTRB = 4'b1111;
     assign M_AXI_BREADY = (state_r == WRITE_RESP);
-    assign M_AXI_RREADY = (state_r == A_DATA || state_r == B_DATA);
+    assign M_AXI_RREADY =
+        (state_r == A_DATA || state_r == B_DATA || state_r == LA_DATA);
 
     always @(*) begin
         M_AXI_AWADDR = c_addr_r;
-        M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
-        M_AXI_WDATA = accum_r;
-        M_AXI_WLAST = 1'b1;
-        M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
         M_AXI_ARADDR = next_read_addr;
-        M_AXI_ARVALID = (state_r == A_ADDR || state_r == B_ADDR);
+        M_AXI_ARVALID =
+            (state_r == A_ADDR || state_r == B_ADDR || state_r == LA_ADDR);
+        if (state_r == WB_SEND) begin
+            // Address first, then the M data beats.
+            M_AXI_AWVALID = !aw_sent_r;
+            M_AXI_WVALID = aw_sent_r && !wb_w_done_r;
+            M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];
+            M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);
+        end else begin
+            M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
+            M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
+            M_AXI_WDATA = accum_r;
+            M_AXI_WLAST = 1'b1;
+        end
+    end
+
+    // Block-mode A banks: one 512 x 32 RAM per activation row.
+    genvar gm;
+    generate
+        for (gm = 0; gm < BLK_M; gm = gm + 1) begin : g_bank
+            reg [31:0] bank [0:511];
+            always @(posedge clk) begin
+                if (state_r == LA_DATA && M_AXI_RVALID &&
+                    la_row_r == gm)
+                    bank[word_index_r[8:0]] <= M_AXI_RDATA;
+                if (state_r == B_DATA && M_AXI_RVALID && blk_mode_r)
+                    blk_a_word_r[gm] <= bank[word_index_r[8:0]];
+            end
+        end
+    endgenerate
+
+    // Block-mode MAC pipeline, same three stages and valid bits as the
+    // single-row path: products, lane sum, accumulate.
+    integer bm, bl;
+    reg signed [9:0] ba, bb;
+    always @(posedge clk) begin
+        if (mac_valid_r && blk_mode_r) begin
+            for (bm = 0; bm < BLK_M; bm = bm + 1)
+                for (bl = 0; bl < 4; bl = bl + 1) begin
+                    ba = $signed({{2{blk_a_word_r[bm][8*bl+7]}},
+                                  blk_a_word_r[bm][8*bl +: 8]}) + a_offset_r;
+                    bb = $signed({{2{b_word_r[8*bl+7]}},
+                                  b_word_r[8*bl +: 8]}) + b_offset_r;
+                    bp_r[bm][bl] <= ba * bb;
+                end
+        end
+        if (product_valid_r && blk_mode_r) begin
+            for (bm = 0; bm < BLK_M; bm = bm + 1)
+                blk_sum_r[bm] <=
+                    $signed({{2{bp_r[bm][0][19]}}, bp_r[bm][0]}) +
+                    $signed({{2{bp_r[bm][1][19]}}, bp_r[bm][1]}) +
+                    $signed({{2{bp_r[bm][2][19]}}, bp_r[bm][2]}) +
+                    $signed({{2{bp_r[bm][3][19]}}, bp_r[bm][3]});
+        end
+        if (blk_clear_acc) begin
+            for (bm = 0; bm < BLK_M; bm = bm + 1) blk_acc_r[bm] <= 32'd0;
+        end else if (sum_valid_r && blk_mode_r) begin
+            for (bm = 0; bm < BLK_M; bm = bm + 1)
+                blk_acc_r[bm] <= blk_acc_r[bm] +
+                                 {{10{blk_sum_r[bm][21]}}, blk_sum_r[bm]};
+        end
     end
 
     // Keep the RAM ports in a clock-only process. Vivado cannot infer BRAM
@@ -184,6 +274,13 @@ module NPU (
             aw_sent_r <= 0;
             w_sent_r <= 0;
             axi_error_r <= 0;
+            blk_mode_r <= 0;
+            blk_m_r <= 5'd1;
+            blk_stride_r <= 0;
+            la_row_r <= 0;
+            la_row_addr_r <= 0;
+            wb_idx_r <= 0;
+            wb_w_done_r <= 0;
         end else begin
             NPU_done <= 1'b0;
             // Register each MAC stage so a BRAM read, four products, their
@@ -227,6 +324,37 @@ module NPU (
                                     b_offset_r <= rs2_i[9:0];
                                     state_r <= DONE;
                                 end
+                                3'd4: begin
+                                    blk_m_r <= rs1_i[4:0];
+                                    blk_stride_r <= rs2_i[15:0];
+                                    state_r <= DONE;
+                                end
+                                3'd5: begin
+                                    if (a_base_r[1:0] != 0 ||
+                                        b_base_r[1:0] != 0 ||
+                                        c_base_r[5:0] != 0 ||
+                                        blk_stride_r[1:0] != 0 ||
+                                        blk_m_r == 0 || blk_m_r > 5'd16 ||
+                                        k_r == 0 || k_r[1:0] != 0 ||
+                                        k_r > 16'd2048 || n_r == 0) begin
+                                        NPU_out <= 32'd1;
+                                        state_r <= DONE;
+                                    end else begin
+                                        blk_mode_r <= 1'b1;
+                                        word_count_r <= k_r[13:2];
+                                        word_index_r <= 0;
+                                        row_r <= 0;
+                                        la_row_r <= 0;
+                                        la_row_addr_r <= a_base_r;
+                                        b_row_addr_r <= b_base_r;
+                                        c_addr_r <= c_base_r;
+                                        mac_valid_r <= 0;
+                                        product_valid_r <= 0;
+                                        sum_valid_r <= 0;
+                                        axi_error_r <= 0;
+                                        state_r <= LA_ADDR;
+                                    end
+                                end
                                 3'd3: begin
                                     if (a_base_r[1:0] != 0 ||
                                         b_base_r[1:0] != 0 ||
@@ -236,6 +364,7 @@ module NPU (
                                         NPU_out <= 32'd1;
                                         state_r <= DONE;
                                     end else begin
+                                        blk_mode_r <= 1'b0;
                                         word_count_r <= k_r[13:2];
                                         word_index_r <= 0;
                                         row_r <= 0;
@@ -281,6 +410,27 @@ module NPU (
                     end
                 end
 
+                LA_ADDR: if (M_AXI_ARREADY) state_r <= LA_DATA;
+                LA_DATA: if (M_AXI_RVALID) begin
+                    if (M_AXI_RRESP != 2'b00) axi_error_r <= 1'b1;
+                    word_index_r <= word_index_r + 12'd1;
+                    if (M_AXI_RLAST) begin
+                        if (word_index_r + 12'd1 == word_count_r) begin
+                            word_index_r <= 0;
+                            if (la_row_r + 5'd1 == blk_m_r) begin
+                                state_r <= B_ADDR;
+                            end else begin
+                                la_row_r <= la_row_r + 5'd1;
+                                la_row_addr_r <= la_row_addr_r +
+                                                 {16'd0, blk_stride_r};
+                                state_r <= LA_ADDR;
+                            end
+                        end else begin
+                            state_r <= LA_ADDR;
+                        end
+                    end
+                end
+
                 B_ADDR: if (M_AXI_ARREADY) state_r <= B_DATA;
                 B_DATA: begin
                     if (M_AXI_RVALID) begin
@@ -296,7 +446,9 @@ module NPU (
                         if (word_index_r == word_count_r) begin
                             aw_sent_r <= 0;
                             w_sent_r <= 0;
-                            state_r <= WRITE_SEND;
+                            wb_idx_r <= 0;
+                            wb_w_done_r <= 0;
+                            state_r <= blk_mode_r ? WB_SEND : WRITE_SEND;
                         end else begin
                             state_r <= B_ADDR;
                         end
@@ -309,6 +461,17 @@ module NPU (
                         (w_sent_r || (M_AXI_WVALID && M_AXI_WREADY)))
                         state_r <= WRITE_RESP;
                 end
+                WB_SEND: begin
+                    if (M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
+                    if (M_AXI_WVALID && M_AXI_WREADY) begin
+                        if (M_AXI_WLAST) wb_w_done_r <= 1'b1;
+                        else wb_idx_r <= wb_idx_r + 5'd1;
+                    end
+                    if (aw_sent_r &&
+                        (wb_w_done_r ||
+                         (M_AXI_WVALID && M_AXI_WREADY && M_AXI_WLAST)))
+                        state_r <= WRITE_RESP;
+                end
                 WRITE_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
                     if (row_r + 16'd1 == n_r) begin
@@ -318,7 +481,7 @@ module NPU (
                     end else begin
                         row_r <= row_r + 16'd1;
                         b_row_addr_r <= b_row_addr_r + {16'd0, k_r};
-                        c_addr_r <= c_addr_r + 32'd4;
+                        c_addr_r <= c_addr_r + (blk_mode_r ? 32'd64 : 32'd4);
                         word_index_r <= 0;
                         accum_r <= 0;
                         state_r <= B_ADDR;
