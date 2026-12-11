@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace: `codex/gemm-workspace`. Active feature branch: `codex/cls-tail-row-limit`. The isolated `codex/fc-nonadjacent-reuse` branch is a rejected experiment and is not part of the workspace.
+- Workspace and current branch: `codex/gemm-workspace`. The validated `codex/cls-tail-row-limit` feature has been merged. The isolated `codex/fc-nonadjacent-reuse` branch is a rejected experiment and is not part of the workspace.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,7 +18,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Merge and push the validated `codex/cls-tail-row-limit` feature. Keep the nonadjacent FC hash experiment unmerged. Board testing remains deferred until tomorrow.
+1. Push the validated `codex/cls-tail-row-limit` feature and workspace. Test whether matching a previous BatchMatMul input row, in addition to row zero, saves meaningful work; keep it isolated if the result is marginal. Keep the nonadjacent FC hash experiment unmerged. Board testing remains deferred until tomorrow.
 2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
 
 ## Known evidence
@@ -69,4 +69,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - 2026-12-11 [CLS]-only FFN feature: Prepare validates exact final graph tail and slice constants before limiting two final FCs to row zero. Five public and five permuted x86 inputs match the previous workspace byte for byte. GEMM commands fall 30,525 → 29,285; host TSC 4.247B → 4.145B. Changing the final slice to select row one disables the optimization and restores exactly 248 FC commands on one sample. RISC-V firmware built and linked successfully. See `reports/cls_only_ffn_2026-12-11.md`. No board programming today.
 - Combined five-sample host summary is in `reports/optimization_summary_2026-12-11.md`: from the GEMM-only stage to all current software stages, helper commands 110,010 → 29,285 and x86 TSC 5.835B → 4.145B. These are not board mcycle. Final standalone synth/impl passed at 75 MHz: setup WNS +0.058 ns, hold WHS +0.010 ns, 28,750 LUT, 30,239 FF, 21 BRAM tiles. Board testing is deferred until tomorrow.
 - `codex/fc-nonadjacent-reuse` was tested only in x86 and rejected: exact outputs passed, but only 42 more GEMM commands were saved across five samples. See `reports/fc_nonadjacent_experiment_2026-12-11.md`; it was not merged or built for RV32.
-- `codex/cls-tail-row-limit`: exact graph signature enables temporary one-row shapes for the final residual/LayerNorm/FFN tail, restored before the next Invoke. Five public and five permuted inputs match previous outputs exactly, and a changed slice still disables CLS-only work. GEMM commands stay 29,285; host TSC 4.145B → 4.001B. RISC-V firmware built and linked successfully. See `reports/cls_tail_row_limit_2026-12-11.md`.
+- `codex/cls-tail-row-limit`: exact graph signature enables temporary one-row shapes for the final residual/LayerNorm/FFN tail, restored before the next Invoke. Five public and five permuted inputs match previous outputs exactly, and a changed slice still disables CLS-only work. GEMM commands stay 29,285; host TSC 4.145B → 4.001B. RISC-V firmware built and linked successfully. See `reports/cls_tail_row_limit_2026-12-11.md`. No RTL changed after the successful 75 MHz synth/impl.
