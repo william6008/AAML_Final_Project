@@ -25,6 +25,10 @@ limitations under the License.
 #include "tensorflow/lite/micro/micro_log.h"
 #include "tensorflow/lite/micro/micro_profiler.h"
 #include "tensorflow/lite/schema/schema_generated.h"
+#include "tensorflow/lite/micro/aaml_op_profile.h"
+
+// Zero-initialized in BSS (plain aggregate, no constructor): profiling off.
+AamlOpProfile g_aaml_op_profile;
 
 namespace tflite {
 namespace {
@@ -446,8 +450,12 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
   for (size_t i = 0; i < operators_size; ++i) {
     if (i == 329 && plan.cls_tail_one_row_enabled)
       set_cls_tail_shapes(true);
-    if (plan.actions[i] == kSkip) continue;
+    if (plan.actions[i] == kSkip) {
+      if (g_aaml_op_profile.enabled) ++g_aaml_op_profile.nodes_skipped;
+      continue;
+    }
     if (plan.actions[i] == kFillConstant) {
+      if (g_aaml_op_profile.enabled) ++g_aaml_op_profile.nodes_filled;
       const Operator* op = subgraphs_->Get(subgraph_idx)->operators()->Get(i);
       const int output_id = op->outputs()->Get(0);
       TfLiteEvalTensor* output =
@@ -483,7 +491,38 @@ TfLiteStatus MicroGraph::InvokeSubgraph(int subgraph_idx) {
       original_shape = limited_output->dims;
       limited_output->dims = plan.first_row_fc_shapes[i - 340];
     }
+    const bool aaml_prof = g_aaml_op_profile.enabled;
+    const uint64_t aaml_prof_start = aaml_prof ? aaml_prof_now() : 0;
     TfLiteStatus invoke_status = registration->invoke(context_, node);
+    if (aaml_prof) {
+      const uint64_t dt = aaml_prof_now() - aaml_prof_start;
+      const int code = registration->builtin_code;
+      if (code >= 0 && code < kAamlProfMaxOpCodes) {
+        g_aaml_op_profile.op_cycles[code] += dt;
+        ++g_aaml_op_profile.op_calls[code];
+      }
+      if (i < static_cast<size_t>(kAamlProfMaxNodes)) {
+        g_aaml_op_profile.node_cycles[i] += dt;
+        g_aaml_op_profile.node_code[i] = static_cast<uint16_t>(code);
+        const Operator* prof_op =
+            subgraphs_->Get(subgraph_idx)->operators()->Get(i);
+        const TfLiteEvalTensor* prof_out =
+            &subgraph_allocations_[subgraph_idx]
+                 .tensors[prof_op->outputs()->Get(0)];
+        uint32_t elems = 1;
+        for (int d = 0; d < prof_out->dims->size; ++d)
+          elems *= static_cast<uint32_t>(prof_out->dims->data[d]);
+        g_aaml_op_profile.node_elems[i] = elems;
+      }
+    }
+    if (g_aaml_op_profile.after_node) {
+      const Operator* hook_op =
+          subgraphs_->Get(subgraph_idx)->operators()->Get(i);
+      g_aaml_op_profile.after_node(
+          static_cast<int>(i), registration->builtin_code, node,
+          &subgraph_allocations_[subgraph_idx]
+               .tensors[hook_op->outputs()->Get(0)]);
+    }
     if (limited_output) limited_output->dims = original_shape;
     if (i == 353 && cls_tail_shapes_active)
       set_cls_tail_shapes(false);

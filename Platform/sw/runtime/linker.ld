@@ -41,6 +41,10 @@ SECTIONS
         _bss_start = .;
         __bss_start = .;
         *(.bss .bss.*)
+        /* GCC puts small zero-initialized objects in .sbss; without this
+           they land after __bss_end and crt0 never clears them. */
+        *(.sbss .sbss.* .gnu.linkonce.sb.*)
+        *(.scommon)
         *(COMMON)
         . = ALIGN(4);
         _bss_end = .;
