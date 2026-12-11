@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -52,6 +53,23 @@ const Menu kMainMenu = {
 
 int main(int argc, char** argv) {
 #ifdef TFLM_MODEL_ENABLED
+  if (argc == 2 && strcmp(argv[1], "--inspect") == 0) {
+    extern void model_inspect(void);
+    model_inspect();
+    return 0;
+  }
+  if (argc == 2 && strcmp(argv[1], "--o3-proof") == 0) {
+    extern int o3_proof(void);
+    return o3_proof();
+  }
+  if (argc == 3 && strcmp(argv[1], "--ew-dump") == 0) {
+    extern int ew_dump(const char* path);
+    return ew_dump(argv[2]);
+  }
+  if (argc == 3 && strcmp(argv[1], "--ew-ab") == 0) {
+    extern int ew_ab(int samples);
+    return ew_ab(atoi(argv[2]));
+  }
   if (argc == 2 && strcmp(argv[1], "--run-once") == 0) {
     tflm_run_inference();
     return 0;

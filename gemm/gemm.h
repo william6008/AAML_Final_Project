@@ -7,6 +7,7 @@
 
 #include "cbo.h"
 #include "cfu.h"
+#include "tensorflow/lite/micro/aaml_op_profile.h"
 
 namespace aaml_gemm {
 
@@ -53,6 +54,9 @@ inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
   (void)a_offset; (void)b_offset; (void)source;
   return nullptr;
 #else
+  const bool prof = g_aaml_op_profile.enabled;
+  const int prof_src = (source == 1 || source == 2) ? source : 0;
+  const uint64_t prof_t0 = prof ? aaml_prof_now() : 0;
   if (!a || !b || rows <= 0 || rows > 4096 ||
       depth <= 0 || depth > 8192 ||
       a_offset < -256 || a_offset > 255 ||
@@ -132,11 +136,13 @@ inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
     cbo_clean((const void*)p);
   __asm__ volatile("fence rw,rw" ::: "memory");
 
+  const uint64_t prof_t1 = prof ? aaml_prof_now() : 0;
   (void)cfu_op3_hw(0, (uintptr_t)input, (uintptr_t)matrix);
   (void)cfu_op3_hw(1, (uintptr_t)result,
                    ((uint32_t)rows << 16) | (uint32_t)padded_depth);
   (void)cfu_op3_hw(2, (uint32_t)a_offset, (uint32_t)b_offset);
   const uint32_t status = cfu_op3_hw(3, 0, 0);
+  const uint64_t prof_t2 = prof ? aaml_prof_now() : 0;
   if (status != 0) {
     ++profile().fallback;
     return nullptr;
@@ -158,6 +164,19 @@ inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
     for (int row = 0; row < rows; ++row)
       result[row] -= tail_correction;
   }
+#if defined(__riscv) && !defined(AAML_GEMM_EMULATE)
+  if (prof) {
+    const uint64_t prof_t3 = aaml_prof_now();
+    g_aaml_op_profile.gemm_prep_cycles[prof_src] += prof_t1 - prof_t0;
+    g_aaml_op_profile.gemm_npu_cycles[prof_src] += prof_t2 - prof_t1;
+    g_aaml_op_profile.gemm_post_cycles[prof_src] += prof_t3 - prof_t2;
+    g_aaml_op_profile.gemm_matrix_bytes[prof_src] +=
+        (uint64_t)rows * (uint64_t)padded_depth;
+    ++g_aaml_op_profile.gemm_calls[prof_src];
+  }
+#else
+  (void)prof; (void)prof_src; (void)prof_t0;
+#endif
   ++profile().commands;
   if (source == 1) ++profile().fully_connected;
   if (source == 2) ++profile().batch_matmul;
