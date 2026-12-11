@@ -266,10 +266,20 @@ inline void BatchMatMul(const FullyConnectedParams& params,
           // Identical input rows have identical accumulators and requantized
           // outputs. Check the actual data on every invocation so this also
           // remains correct when attention weights change with the input.
-          if (j > 0 && lhs_rows >= 16 && accum_depth >= 16 &&
-              std::memcmp(rhs_ptr2 + j * accum_depth, rhs_ptr2,
-                          accum_depth * sizeof(T)) == 0) {
-            std::memcpy(out_ptr + j * lhs_rows, out_ptr,
+          int matching_row = -1;
+          if (j > 0 && lhs_rows >= 16 && accum_depth >= 16) {
+            const T* current = rhs_ptr2 + j * accum_depth;
+            if (std::memcmp(current, rhs_ptr2,
+                            accum_depth * sizeof(T)) == 0)
+              matching_row = 0;
+            else if (j > 1 &&
+                     std::memcmp(current, current - accum_depth,
+                                 accum_depth * sizeof(T)) == 0)
+              matching_row = j - 1;
+          }
+          if (matching_row >= 0) {
+            std::memcpy(out_ptr + j * lhs_rows,
+                        out_ptr + matching_row * lhs_rows,
                         lhs_rows * sizeof(T));
             continue;
           }
