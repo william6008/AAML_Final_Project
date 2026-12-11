@@ -43,7 +43,9 @@ struct Control {
   uint32_t disabled;        // every GEMM path returns nullptr (reference)
   uint32_t block_disabled;  // FC block mode off; per-row DotRows only
   uint32_t block_calls;     // DotRowsBlock commands issued
-  uint32_t pad[5];
+  uint32_t requant_disabled;  // FC block mode keeps the CPU requant
+  uint32_t requant_calls;     // DotRowsBlockRequant commands issued
+  uint32_t pad[3];
 };
 
 inline Control& control() {
@@ -305,6 +307,131 @@ inline const int32_t* DotRowsBlock(const int8_t* a, int a_stride, int m,
   ++profile().commands;
   ++profile().fully_connected;
   return result;
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Block + requant mode (NPU funct7=6/7/8): as DotRowsBlock, then per output
+//   y = clamp(RoundingDivideByPOT(SRDHM(acc + bias[c], multiplier), r) + zp)
+// (TFLM per-tensor MultiplyByQuantizedMultiplier with shift = -r <= 0), and
+// the NPU writes INT8 y[row][c] to out + row * cols + c itself.
+inline bool BlockRequantSupported(const int8_t* out, int cols,
+                                  const int32_t* bias, int32_t multiplier,
+                                  int shift, int32_t out_zp, int32_t act_min,
+                                  int32_t act_max) {
+#if !defined(AAML_GEMM_EMULATE) && !defined(__riscv)
+  (void)out; (void)cols; (void)bias; (void)multiplier; (void)shift;
+  (void)out_zp; (void)act_min; (void)act_max;
+  return false;
+#else
+  if (control().disabled || control().requant_disabled) return false;
+  return out && bias && ((uintptr_t)out & 3u) == 0 &&
+         ((uintptr_t)bias & 3u) == 0 && (cols & 3) == 0 &&
+         cols <= kBlockMaxCols && multiplier >= 0 && shift <= 0 &&
+         shift >= -31 && out_zp >= -128 && out_zp <= 127 &&
+         act_min >= -128 && act_max <= 127 && act_min <= act_max;
+#endif
+}
+
+// Caller checked BlockSupported and BlockRequantSupported. Writes m rows of
+// cols INT8 outputs; returns false (outputs undefined) on an NPU error.
+inline bool DotRowsBlockRequant(const int8_t* a, int a_stride, int m,
+                                const int8_t* b, int cols, int depth,
+                                int a_offset, int b_offset,
+                                const int32_t* bias, int32_t multiplier,
+                                int shift, int32_t out_zp, int32_t act_min,
+                                int32_t act_max, int8_t* out) {
+#if !defined(AAML_GEMM_EMULATE) && !defined(__riscv)
+  (void)a; (void)a_stride; (void)m; (void)b; (void)cols; (void)depth;
+  (void)a_offset; (void)b_offset; (void)bias; (void)multiplier; (void)shift;
+  (void)out_zp; (void)act_min; (void)act_max; (void)out;
+  return false;
+#else
+  if (m <= 0 || m > kBlockRows) return false;
+  const bool prof = g_aaml_op_profile.enabled;
+  const uint64_t prof_t0 = prof ? aaml_prof_now() : 0;
+  ++control().requant_calls;
+  const int r = -shift;
+#if defined(AAML_GEMM_EMULATE)
+  // Same arithmetic as the NPU (tests/requant_golden.cc), not TFLM's code,
+  // so the x86 A/B checks the hardware formula against the reference.
+  for (int row = 0; row < m; ++row) {
+    for (int c = 0; c < cols; ++c) {
+      int32_t acc = 0;
+      for (int k = 0; k < depth; ++k)
+        acc += (int32_t(a[row * a_stride + k]) + a_offset) *
+               (int32_t(b[c * depth + k]) + b_offset);
+      const int32_t x = (int32_t)((uint32_t)acc + (uint32_t)bias[c]);
+      const int64_t p = (int64_t)x * (int64_t)multiplier;
+      const int32_t h = (int32_t)((p + (int64_t(1) << 30)) >> 31);
+      const int32_t mask = (int32_t)((int64_t(1) << r) - 1);
+      const int32_t thr = (mask >> 1) + (h < 0 ? 1 : 0);
+      int32_t y = (h >> r) + ((h & mask) > thr ? 1 : 0) + out_zp;
+      y = y < act_min ? act_min : (y > act_max ? act_max : y);
+      out[row * cols + c] = (int8_t)y;
+    }
+  }
+  const uint64_t prof_t1 = prof_t0, prof_t2 = prof_t0;
+#else
+  for (int row = 0; row < m; ++row) {
+    const uintptr_t first = (uintptr_t)(a + row * a_stride) & ~(uintptr_t)31;
+    const uintptr_t last =
+        ((uintptr_t)(a + row * a_stride) + depth + 31u) & ~(uintptr_t)31;
+    for (uintptr_t p = first; p < last; p += 32) cbo_clean((const void*)p);
+  }
+  // The NPU writes out[0 .. m*cols): write back any dirty lines first so a
+  // later eviction cannot overwrite its results, invalidate afterwards.
+  const uintptr_t o_first = (uintptr_t)out & ~(uintptr_t)31;
+  const uintptr_t o_last =
+      ((uintptr_t)out + (size_t)m * cols + 31u) & ~(uintptr_t)31;
+  for (uintptr_t p = o_first; p < o_last; p += 32) cbo_clean((const void*)p);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+
+  const uint64_t prof_t1 = prof ? aaml_prof_now() : 0;
+  (void)cfu_op3_hw(0, (uintptr_t)a, (uintptr_t)b);
+  (void)cfu_op3_hw(1, 0u, ((uint32_t)cols << 16) | (uint32_t)depth);
+  (void)cfu_op3_hw(2, (uint32_t)a_offset, (uint32_t)b_offset);
+  (void)cfu_op3_hw(4, (uint32_t)m, (uint32_t)a_stride);
+  (void)cfu_op3_hw(6, (uint32_t)multiplier,
+                   ((uint32_t)(act_max & 0xff) << 24) |
+                       ((uint32_t)(act_min & 0xff) << 16) |
+                       ((uint32_t)(out_zp & 0xff) << 8) | (uint32_t)r);
+  (void)cfu_op3_hw(7, (uintptr_t)bias, (uintptr_t)out);
+  const uint32_t status = cfu_op3_hw(8, 0, 0);
+  const uint64_t prof_t2 = prof ? aaml_prof_now() : 0;
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  for (uintptr_t p = o_first; p < o_last; p += 32)
+    cbo_invalidate((const void*)p);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  if (status != 0) {
+    ++profile().fallback;
+    return false;
+  }
+#endif
+  if (prof) {
+    const uint64_t prof_t3 = aaml_prof_now();
+    g_aaml_op_profile.gemm_prep_cycles[1] += prof_t1 - prof_t0;
+    g_aaml_op_profile.gemm_npu_cycles[1] += prof_t2 - prof_t1;
+    g_aaml_op_profile.gemm_post_cycles[1] += prof_t3 - prof_t2;
+    g_aaml_op_profile.gemm_matrix_bytes[1] += (uint64_t)cols * depth;
+    ++g_aaml_op_profile.gemm_calls[1];
+  }
+  ++profile().commands;
+  ++profile().fully_connected;
+  return true;
+#endif
+}
+
+// Write back CPU-cached lines of the bias once per FC call.
+inline void BlockPrepareBias(const int32_t* bias, int cols) {
+#if defined(__riscv) && !defined(AAML_GEMM_EMULATE)
+  const uintptr_t first = (uintptr_t)bias & ~(uintptr_t)31;
+  const uintptr_t last =
+      ((uintptr_t)bias + (size_t)cols * 4 + 31u) & ~(uintptr_t)31;
+  for (uintptr_t p = first; p < last; p += 32) cbo_clean((const void*)p);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+#else
+  (void)bias; (void)cols;
 #endif
 }
 

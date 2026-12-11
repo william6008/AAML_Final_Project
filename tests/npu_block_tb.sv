@@ -305,6 +305,130 @@ module npu_block_tb;
         end
     endtask
 
+    // Golden requant (same formula as tests/requant_golden.cc, which matches
+    // TFLM MultiplyByQuantizedMultiplier for shift <= 0).
+    function integer golden_rq(input integer x, input integer mult,
+                               input integer r, input integer zp,
+                               input integer amin, input integer amax);
+        longint p, h64;
+        integer h, mask, rem, thr, q, y;
+        begin
+            p = longint'(x) * longint'(mult);
+            h64 = (p + 64'sd1073741824) >>> 31;
+            h = h64[31:0];
+            mask = (r == 0) ? 0 : ((1 << r) - 1);
+            rem = h & mask;
+            thr = (mask >>> 1) + (h < 0 ? 1 : 0);
+            q = (h >>> r) + (rem > thr ? 1 : 0);
+            y = q + zp;
+            if (y < amin) y = amin;
+            if (y > amax) y = amax;
+            golden_rq = y;
+        end
+    endfunction
+
+    // Block + requant case: INT8 output Y[m][n] at obase + m * N + n.
+    task run_rq(input integer M, input integer N, input integer K,
+                input integer stride, input integer abase, input integer bbase,
+                input integer biasbase, input integer obase,
+                input integer aoff, input integer boff, input integer mult,
+                input integer r, input integer zp, input integer amin,
+                input integer amax, input integer mode, input [255:0] name);
+        integer m, n, k, acc, ncyc, start, y;
+        reg [31:0] res;
+        begin
+            for (m = 0; m < M; m = m + 1)
+                for (k = 0; k < K; k = k + 1)
+                    put_byte(abase + m * stride + k, rbyte(mode));
+            for (n = 0; n < N; n = n + 1)
+                for (k = 0; k < K; k = k + 1)
+                    put_byte(bbase + n * K + k, rbyte(mode));
+            for (n = 0; n < N; n = n + 1)
+                mem[(biasbase >> 2) + n] = (mode == 1) ?
+                    (($random(seed) & 1) ? 32'h7fff0000 : 32'h80010000) :
+                    ($random(seed) % 400000);
+            // poison the output rows plus one word on each side
+            for (i = (obase >> 2) - 1; i <= ((obase + M * N) >> 2); i = i + 1)
+                mem[i] = 32'hdeadbeef;
+            snapshot();
+            for (n = 0; n < N; n = n + 1)
+                for (m = 0; m < M; m = m + 1) begin
+                    acc = 0;
+                    for (k = 0; k < K; k = k + 1)
+                        acc = acc + (sbyte(abase + m * stride + k) + aoff) *
+                                    (sbyte(bbase + n * K + k) + boff);
+                    y = golden_rq(acc + $signed(mem[(biasbase >> 2) + n]),
+                                  mult, r, zp, amin, amax);
+                    shadow[(obase + m * N + n) >> 2]
+                          [8 * ((obase + m * N + n) % 4) +: 8] = y[7:0];
+                end
+            command(3, 0, abase, bbase, res);
+            command(3, 1, 32'h0, (N << 16) | K, res);
+            command(3, 2, aoff, boff, res);
+            command(3, 4, M, stride, res);
+            command(3, 6, mult, ((amax & 255) << 24) | ((amin & 255) << 16) |
+                                ((zp & 255) << 8) | r, res);
+            command(3, 7, biasbase, obase, res);
+            start = cycle;
+            command(3, 8, 0, 0, res);
+            ncyc = cycle - start;
+            if (res !== 0) begin
+                $display("FAIL %0s: status %0d", name, res);
+                errors = errors + 1;
+            end
+            for (i = 0; i < MEMW; i = i + 1)
+                if (mem[i] !== shadow[i]) begin
+                    if (errors < 20)
+                        $display("FAIL %0s: word %h got %h expected %h", name,
+                                 i * 4, mem[i], shadow[i]);
+                    errors = errors + 1;
+                end
+            checks = checks + N * M;
+            if (!$test$plusargs("quiet"))
+                $display("case %0s RQ M=%0d N=%0d K=%0d r=%0d zp=%0d cycles=%0d (%0d per B row, %0d B words)",
+                         name, M, N, K, r, zp, ncyc, ncyc / N, K / 4);
+        end
+    endtask
+
+    task expect_rq_reject(input integer M, input integer N, input integer K,
+                          input integer biasbase, input integer obase,
+                          input integer mult, input [255:0] name);
+        reg [31:0] res;
+        begin
+            command(3, 0, 32'h1000, 32'h2000, res);
+            command(3, 1, 32'h0, (N << 16) | K, res);
+            command(3, 4, M, K, res);
+            command(3, 6, mult, 32'h7f800000, res);
+            command(3, 7, biasbase, obase, res);
+            command(3, 8, 0, 0, res);
+            checks = checks + 1;
+            if (res !== 1) begin
+                $display("FAIL reject %0s: status %0d", name, res);
+                errors = errors + 1;
+            end
+        end
+    endtask
+
+    task expect_rq_error(input integer mode, input [255:0] name);
+        reg [31:0] res;
+        begin
+            command(3, 0, 32'h00016000, 32'h00017000, res);
+            command(3, 1, 32'h0, (8 << 16) | 16, res);
+            command(3, 2, 0, 0, res);
+            command(3, 4, 3, 16, res);
+            command(3, 6, 32'h40000000, 32'h7f800008, res);
+            command(3, 7, 32'h00018000, 32'h00019000, res);
+            err_mode = mode;
+            command(3, 8, 0, 0, res);
+            err_mode = 0;
+            checks = checks + 1;
+            if (res !== 2) begin
+                $display("FAIL %0s: status %0d, expected 2", name, res);
+                errors = errors + 1;
+            end
+        end
+    endtask
+
     task run_single(input integer N, input integer K, input integer abase,
                     input integer bbase, input integer cbase, input integer aoff,
                     input integer boff, input [255:0] name);
@@ -396,6 +520,60 @@ module npu_block_tb;
         expect_reject(4, 512, 514, 32'h000D0000, "stride%4");
         expect_reject(4, 512, 512, 32'h000D0020, "C not 64-aligned");
         expect_reject(4, 0, 512, 32'h000D0000, "K=0");
+        // ---- block + requant mode (O2-B) ----
+        // model-like: K=512, N=512 rows of 512 B cross 4 KiB pages
+        run_rq(16, 64, 512, 512, 32'h00200000, 32'h00210FF0, 32'h00230000,
+               32'h00240F00, 110, 0, 1077444564, 12, -109, -128, 127, 0,
+               "rq fc-like");
+        run_rq(13, 12, 2048, 2048, 32'h00250004, 32'h00260FFC, 32'h00270FFC,
+               32'h00280FFC, -6, 0, 2029441691, 7, 5, -128, 127, 0,
+               "rq tail M13 K2048");
+        // N=2048: 512-word output rows (split by 256 and by 4 KiB),
+        // 2048 bias words
+        run_rq(2, 2048, 16, 16, 32'h00290000, 32'h002A0000, 32'h002B0800,
+               32'h002C0400, 3, -2, 1500000000, 9, 0, -128, 127, 0,
+               "rq N2048");
+        // tiny K: requant slower than the B row, forces the busy stall
+        run_rq(16, 8, 4, 4, 32'h002D0000, 32'h002D1000, 32'h002D2000,
+               32'h002D3000, -128, 127, 2147483647, 0, 127, -128, 127, 1,
+               "rq K4 stall r0");
+        run_rq(5, 16, 64, 68, 32'h002E0000, 32'h002E1000, 32'h002E2000,
+               32'h002E3004, 255, -256, 1, 31, -128, -128, 127, 2,
+               "rq r31 mult1");
+        run_rq(7, 20, 128, 128, 32'h002F0000, 32'h002F4000, 32'h002F8000,
+               32'h002FC000, 17, 0, 0, 5, 3, -128, 127, 0, "rq mult0");
+        run_rq(9, 28, 256, 256, 32'h00300000, 32'h00304000, 32'h00308000,
+               32'h0030C000, -40, 0, 1610612736, 10, -20, -50, 90, 1,
+               "rq narrow act, extreme bias");
+        // rounding: mult 2^24 and r=1 keep most outputs unclamped, so ties
+        // and the sign term of the rounding are exercised many times
+        run_rq(16, 256, 4, 4, 32'h00320000, 32'h00321000, 32'h00322000,
+               32'h00323000, 0, 0, 16777216, 1, 0, -128, 127, 0,
+               "rq rounding ties");
+        run_rq(16, 64, 8, 8, 32'h00324000, 32'h00325000, 32'h00326000,
+               32'h00327000, -3, 0, 33554432, 2, -7, -128, 127, 0,
+               "rq rounding r2");
+        run_block(4, 3, 64, 64, 32'h00310000, 32'h00311000, 32'h00312000, 7, 0, 0, "block after rq");
+        run_single(3, 64, 32'h00313000, 32'h00314000, 32'h00315000, 1, 2, "single after rq");
+        run_rq(1, 4, 8, 8, 32'h00316000, 32'h00317000, 32'h00318000,
+               32'h00319000, 0, 0, 4194304, 1, 0, -128, 127, 0, "rq M1 N4 after single");
+        // Output write-out must wait for the requant unit: with M=1, N=4 the
+        // only word is read right after the last snapshot. Unclamped values
+        // so a stale byte from the previous command cannot match by chance.
+        run_rq(1, 4, 8, 8, 32'h0031A000, 32'h0031B000, 32'h0031C000,
+               32'h0031D000, 5, 0, 262144, 1, 3, -128, 127, 0, "rq M1 N4 drain");
+        expect_rq_reject(4, 514, 64, 32'h3000, 32'h4000, 32'h40000000, "rq N%4");
+        expect_rq_reject(4, 2052, 64, 32'h3000, 32'h4000, 32'h40000000, "rq N>2048");
+        expect_rq_reject(4, 64, 64, 32'h3002, 32'h4000, 32'h40000000, "rq bias align");
+        expect_rq_reject(4, 64, 64, 32'h3000, 32'h4001, 32'h40000000, "rq out align");
+        expect_rq_reject(4, 64, 64, 32'h3000, 32'h4000, 32'h80000000, "rq mult<0");
+        expect_rq_reject(17, 64, 64, 32'h3000, 32'h4000, 32'h40000000, "rq M17");
+        expect_rq_error(1, "rq read SLVERR");
+        expect_rq_error(2, "rq write SLVERR");
+        // a requant run right after the error runs must succeed again
+        run_rq(4, 16, 32, 32, 32'h0031E000, 32'h0031F000, 32'h00320800,
+               32'h00321F00, 2, 0, 262144, 1, -4, -128, 127, 0,
+               "rq after errors");
         // AXI error responses must give status 2, then normal runs recover.
         expect_error(1, "read SLVERR");
         expect_error(2, "write SLVERR");

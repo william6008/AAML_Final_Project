@@ -10,14 +10,15 @@ iverilog -g2012 -o "$OUT/blk.vvp" tests/npu_block_tb.sv "$RTL" || exit 2
 iverilog -g2012 -o "$OUT/old.vvp" tests/npu_gemm_tb.sv "$RTL" || exit 2
 ok=1
 vvp "$OUT/old.vvp" | grep -iE "PASS|FAIL|fatal" || ok=0
-for s in 1 2 3; do
+for s in ${SEEDS:-1 2 3}; do
   for lat in 0 12 40; do
     r=$(vvp "$OUT/blk.vvp" +seed=$s +lat=$lat +quiet | grep -iE "PASS|FAIL|fatal|Error" | tail -1)
     echo "seed=$s lat=$lat: $r"
     case "$r" in PASS*) ;; *) ok=0 ;; esac
   done
 done
-# Each mutant: name, exact RTL text, replacement. Applied one at a time.
+# Each mutant: name, exact RTL text, replacement (all occurrences).
+# Applied one at a time.
 MUTS_FILE="$OUT/mutants.tsv"
 cat > "$MUTS_FILE" <<'MUT'
 R1 no accumulator clear between rows	(state_r == WRITE_RESP && M_AXI_BVALID && blk_mode_r)	1'b0
@@ -30,6 +31,16 @@ R7 K limit not checked	k_r > 16'd2048 || n_r == 0) begin	n_r == 0) begin
 R8 WLAST early	M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);	M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd2);
 R10 write data index moves early	M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];	M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0] + {3'd0, M_AXI_WVALID & ~M_AXI_WREADY}];
 R9 status ignores AXI errors	NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?	NPU_out <= 1'b0 ?
+R11 requant nudge 2^29	(rq_p3 + 64'sd1073741824)	(rq_p3 + 64'sd536870912)
+R12 rounding ignores sign	+ {31'd0, rq_h4[31]};	+ 32'd0;
+R13 out zero point dropped	$signed(rq_q5) + $signed(rq_zp_r);	$signed(rq_q5) + 33'sd0;
+R14 act_min clamp dropped	(rq_sum5 < $signed(rq_min_r)) ? rq_min_r :	1'b0 ? rq_min_r :
+R15 bias of the next column	a_words[rq_mode_r ? row_r[10:0] : word_index_r[10:0]]	a_words[rq_mode_r ? row_r[10:0] + 11'd1 : word_index_r[10:0]]
+R16 output row stride N+4	ob_addr_r <= ob_row_base_r + {16'd0, n_r};	ob_addr_r <= ob_row_base_r + {16'd0, n_r} + 32'd4;
+R17 output burst crosses 4 KiB	({1'b0, ob_burst_a} > ob_words_to_page) ? ob_words_to_page[9:0] :	1'b0 ? ob_words_to_page[9:0] :
+R18 snapshot while requant busy	word_index_r == word_count_r && !rq_busy;	word_index_r == word_count_r;
+R19 write-out before requant drains	OB_WAIT: if (!rq_busy) begin	OB_WAIT: if (1'b1) begin
+R20 multiply unsigned	rq_p1 <= rq_x0 * $signed(rq_mult_r);	rq_p1 <= $unsigned(rq_x0) * rq_mult_r;
 MUT
 total=$(wc -l < "$MUTS_FILE")
 killed=0
@@ -37,7 +48,7 @@ while IFS=$'\t' read -r name old new; do
   OLD="$old" NEW="$new" python3 - "$RTL" "$OUT/mut.v" <<'PY' || { echo "$name: pattern not found"; exit 2; }
 import os, sys
 s = open(sys.argv[1]).read(); o = os.environ["OLD"]; n = os.environ["NEW"]
-if s.count(o) != 1: sys.exit(1)
+if s.count(o) == 0: sys.exit(1)  # every occurrence is mutated
 open(sys.argv[2], "w").write(s.replace(o, n))
 PY
   # A mutant that does not compile is a script error, not a kill.

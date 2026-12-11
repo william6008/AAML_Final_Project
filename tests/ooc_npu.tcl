@@ -1,10 +1,12 @@
 # rtl-loop P5: out-of-context synth + place + route of NPU.v alone at the
 # platform clock (75 MHz -> 13.333 ns). Not the grading build; it predicts
 # NPU timing and resources before a full `make prog`.
-# Run: vivado -mode batch -nojournal -nolog -source tests/ooc_npu.tcl -tclargs <outdir>
+# Run from any directory (Vivado drops clockInfo.txt etc. into the cwd):
+#   vivado -mode batch -nojournal -nolog -source <repo>/tests/ooc_npu.tcl -tclargs <outdir>
 set out [lindex $argv 0]
 file mkdir $out
-read_verilog Platform/hw/srcs/NPU.v
+set root [file normalize [file join [file dirname [info script]] ..]]
+read_verilog $root/Platform/hw/srcs/NPU.v
 synth_design -top NPU -part xc7a100tcsg324-1 -mode out_of_context
 create_clock -name clk -period 13.333 [get_ports clk]
 report_utilization -file $out/util_synth.rpt

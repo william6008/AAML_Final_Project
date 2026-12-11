@@ -20,6 +20,7 @@
 #include "tensorflow/lite/micro/aaml_op_profile.h"
 #include "tensorflow/lite/micro/kernels/aaml_ew.h"
 #include "tensorflow/lite/micro/kernels/add.h"
+#include "tensorflow/lite/micro/kernels/fully_connected.h"
 #include "tensorflow/lite/micro/kernels/mul.h"
 #include "tensorflow/lite/micro/kernels/reduce.h"
 #include "tensorflow/lite/micro/kernels/sub.h"
@@ -73,6 +74,20 @@ void dump_hook(int node, int code, void* node_ptr, void* out_ptr) {
   const TfLiteEvalTensor* o = static_cast<const TfLiteEvalTensor*>(out_ptr);
   if (o->type != kTfLiteInt8) return;
   switch (code) {
+    case tflite::BuiltinOperator_FULLY_CONNECTED: {
+      // O2-B: per-tensor requant parameters of every int8 FC.
+      const tflite::OpDataFullyConnected& d =
+          *static_cast<const tflite::OpDataFullyConnected*>(n->user_data);
+      fprintf(g_dump,
+              "FC node %d out_elems %d mult %d shift %d in_zp %d filt_zp %d "
+              "out_zp %d act %d %d\n",
+              node, (int)(o->dims->size ? o->dims->data[o->dims->size - 1] : 0),
+              (int)d.output_multiplier, d.output_shift,
+              (int)d.input_zero_point, (int)d.filter_zero_point,
+              (int)d.output_zero_point, (int)d.output_activation_min,
+              (int)d.output_activation_max);
+      break;
+    }
     case tflite::BuiltinOperator_ADD:
       print_params("ADD", node,
                    add_like(*static_cast<const tflite::OpDataAdd*>(n->user_data)));
@@ -202,12 +217,14 @@ int ew_ab(int samples) {
     g_cur = g_fast;
     memset(aaml_ew::Hits(), 0, 5 * sizeof(uint32_t));
     aaml_gemm::control().block_calls = 0;
+    aaml_gemm::control().requant_calls = 0;
     const bool ok_fast = run_once(s, /*disable_fast=*/false, fast_out);
     const uint32_t* h = aaml_ew::Hits();
     printf("sample %d fast-path hits: add/sub %u (of which LUT counted below), mul %u, sqdiff %u, mean %u, single-value LUT %u\n",
            s, h[0], h[1], h[2], h[3], h[4]);
-    printf("sample %d FC block commands: %u\n", s,
-           aaml_gemm::control().block_calls);
+    printf("sample %d FC block commands: %u (CPU requant), %u (NPU requant)\n",
+           s, aaml_gemm::control().block_calls,
+           aaml_gemm::control().requant_calls);
     g_cur = nullptr;
     if (!ok_ref || !ok_fast) {
       printf("sample %d: invoke failed (ref %d fast %d)\n", s, ok_ref, ok_fast);

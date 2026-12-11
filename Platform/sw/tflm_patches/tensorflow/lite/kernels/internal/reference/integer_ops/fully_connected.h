@@ -26,6 +26,12 @@ namespace tflite {
 namespace reference_integer_ops {
 
 namespace fc_block {
+// Per-tensor requant that the NPU can apply itself (O2-B).
+struct HwRequant {
+  int32_t multiplier;
+  int shift;
+};
+
 // INT8 FC on the NPU block command: 16 input rows per weight pass.
 // Bit-exact with the per-row loop below: the NPU returns the same INT32
 // accumulator, then bias, requant, offset and clamp run in the same order.
@@ -37,7 +43,7 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
                 const int32_t* bias_data, int batches, int output_depth,
                 int accum_depth, int32_t input_offset, int32_t filter_offset,
                 int32_t output_offset, int32_t act_min, int32_t act_max,
-                Requant requant, int8_t* output_data) {
+                Requant requant, const HwRequant* hw, int8_t* output_data) {
   constexpr int kRows = aaml_gemm::kBlockRows;
   if (batches < 2 ||
       !aaml_gemm::BlockSupported(input_data, accum_depth, filter_data,
@@ -45,6 +51,12 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
                                  filter_offset))
     return false;
   aaml_gemm::BlockPrepareMatrix(filter_data, output_depth, accum_depth);
+  // O2-B: the NPU also adds the bias, requantizes and writes INT8 rows.
+  const bool hw_requant =
+      hw && aaml_gemm::BlockRequantSupported(
+                output_data, output_depth, bias_data, hw->multiplier,
+                hw->shift, output_offset, act_min, act_max);
+  if (hw_requant) aaml_gemm::BlockPrepareBias(bias_data, output_depth);
   const bool dedup = output_depth >= 16 && accum_depth >= 16;
   for (int b0 = 0; b0 < batches; b0 += kRows) {
     const int m_max = std::min(kRows, batches - b0);
@@ -58,7 +70,15 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
                            accum_depth) == 0;
       if (!dup[r]) m = r + 1;
     }
-    if (m > 0) {
+    bool npu_rows = false;  // rows [0, m) written by the NPU, INT8
+    if (m > 0 && hw_requant) {
+      npu_rows = aaml_gemm::DotRowsBlockRequant(
+          input_data + b0 * accum_depth, accum_depth, m, filter_data,
+          output_depth, accum_depth, input_offset, filter_offset, bias_data,
+          hw->multiplier, hw->shift, output_offset, act_min, act_max,
+          output_data + b0 * output_depth);
+    }
+    if (m > 0 && !npu_rows) {
       const int32_t* acc_block = aaml_gemm::DotRowsBlock(
           input_data + b0 * accum_depth, accum_depth, m, filter_data,
           output_depth, accum_depth, input_offset, filter_offset);
@@ -87,7 +107,9 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
       }
     }
     for (int r = 0; r < m_max; ++r) {
-      if (!dup[r]) continue;
+      // A duplicate row inside [0, m) computed by the NPU already holds the
+      // same bytes as the row before it.
+      if (!dup[r] || (npu_rows && r < m)) continue;
       const int b = b0 + r;
       std::memcpy(output_data + b * output_depth,
                   output_data + (b - 1) * output_depth, output_depth);
@@ -132,7 +154,7 @@ inline void FullyConnectedPerChannel(
             return MultiplyByQuantizedMultiplier(acc, output_multiplier[c],
                                                  output_shift[c]);
           },
-          output_data))
+          nullptr, output_data))
     return;
   for (int b = 0; b < batches; ++b) {
     if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
@@ -230,6 +252,7 @@ inline void FullyConnected(
   const int output_depth = output_shape.Dims(output_dim_count - 1);
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
+  const fc_block::HwRequant hw_requant = {output_multiplier, output_shift};
   if (fc_block::Run(
           input_data, filter_data, bias_data, batches, output_depth,
           accum_depth, input_offset, filter_offset, output_offset,
@@ -238,7 +261,7 @@ inline void FullyConnected(
             return MultiplyByQuantizedMultiplier(acc, output_multiplier,
                                                  output_shift);
           },
-          output_data))
+          &hw_requant, output_data))
     return;
   for (int b = 0; b < batches; ++b) {
     if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&

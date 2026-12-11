@@ -30,6 +30,8 @@ struct Case {
   int dup_percent;  // chance (%) that a row copies the previous row
   bool per_channel;
   bool expect_block;
+  int fixed_shift;  // 0: random in [-15, -4]; else this shift for all channels
+  bool no_bias;
 };
 
 int RunCase(const Case& c, int id) {
@@ -46,12 +48,13 @@ int RunCase(const Case& c, int id) {
   for (int i = 0; i < c.cols; ++i) {
     bias[i] = (int32_t)(Rand() % 200001) - 100000;
     mult[i] = (int32_t)(0x40000000u + (Rand() & 0x3fffffff));
-    shift[i] = -(int)(Rand() % 12) - 4;
+    shift[i] = c.fixed_shift ? c.fixed_shift : -(int)(Rand() % 12) - 4;
   }
   tflite::FullyConnectedParams p = {};
   p.input_offset = c.input_offset;
   p.weights_offset = c.filter_offset;
   p.output_offset = (int)(Rand() % 255) - 128;
+  const int32_t* bias_ptr = c.no_bias ? nullptr : bias.data();
   p.output_multiplier = mult[0];
   p.output_shift = shift[0];
   p.quantized_activation_min = -128;
@@ -67,27 +70,34 @@ int RunCase(const Case& c, int id) {
     if (c.per_channel)
       tflite::reference_integer_ops::FullyConnectedPerChannel(
           p, mult.data(), shift.data(), is, in.data(), ws, w.data(), bs,
-          bias.data(), os, out);
+          bias_ptr, os, out);
     else
       tflite::reference_integer_ops::FullyConnected(
-          p, is, in.data(), ws, w.data(), bs, bias.data(), os, out);
+          p, is, in.data(), ws, w.data(), bs, bias_ptr, os, out);
   };
   aaml_gemm::control().disabled = 1;
   run(ref.data());
   aaml_gemm::control().disabled = 0;
   aaml_gemm::control().block_calls = 0;
+  aaml_gemm::control().requant_calls = 0;
   run(got.data());
-  const uint32_t calls = aaml_gemm::control().block_calls;
+  const uint32_t rq_calls = aaml_gemm::control().requant_calls;
+  const uint32_t calls = aaml_gemm::control().block_calls + rq_calls;
   int bad = 0;
   for (size_t i = 0; i < ref.size(); ++i) bad += ref[i] != got[i];
   const bool used_block = calls > 0;
-  const bool ok = bad == 0 && used_block == c.expect_block;
+  // NPU requant: per-tensor only, bias present, N % 4 == 0, shift <= 0.
+  const bool expect_rq = c.expect_block && !c.per_channel && !c.no_bias &&
+                         (c.cols % 4) == 0 && shift[0] <= 0;
+  const bool ok = bad == 0 && used_block == c.expect_block &&
+                  (rq_calls > 0) == expect_rq;
   if (!ok)
     printf("FAIL case %d: batches %d depth %d cols %d off %d/%d dup %d%% %s: "
-           "%d bytes differ, block calls %u (expected block %d)\n",
+           "%d bytes differ, block calls %u requant %u (expected block %d "
+           "requant %d)\n",
            id, c.batches, c.depth, c.cols, c.input_offset, c.filter_offset,
            c.dup_percent, c.per_channel ? "per-channel" : "per-tensor", bad,
-           calls, c.expect_block);
+           calls, rq_calls, c.expect_block, expect_rq);
   return ok ? 0 : 1;
 }
 }  // namespace
@@ -120,6 +130,15 @@ int main() {
       {20, 64, 2049, 1, 0, 0, true, false},   // cols > 2048
       {20, 64, 32, 256, 0, 0, true, false},   // offset out of range
       {20, 64, 32, -257, 0, 0, true, false},
+      // NPU requant path (per-tensor) and the cases it must decline
+      {125, 512, 64, 110, 0, 40, false, true},
+      {125, 2048, 36, -6, 0, 0, false, true},
+      {33, 64, 2048, 3, 0, 10, false, true},   // N = 2048
+      {37, 64, 30, 9, 0, 0, false, true},      // N % 4 != 0: CPU requant
+      {37, 64, 32, 9, 0, 0, false, true, 2},   // shift > 0: CPU requant
+      {37, 64, 32, 9, 0, 0, false, true, -31}, // shift -31
+      {37, 64, 32, 9, 0, 0, false, true, 0, true},  // no bias: CPU requant
+      {40, 128, 32, 7, 0, 100, false, true},   // all rows duplicate
   };
   int fails = 0;
   for (size_t i = 0; i < cases.size(); ++i) fails += RunCase(cases[i], (int)i);
@@ -133,6 +152,8 @@ int main() {
     c.dup_percent = Rand() % 100;
     c.per_channel = c.filter_offset == 0 && (Rand() & 1);
     c.expect_block = c.batches >= 2;
+    c.fixed_shift = 0;
+    c.no_bias = (Rand() % 8) == 0;
     fails += RunCase(c, 1000 + i);
   }
   printf("%s: %zu directed + 200 random FC cases, %d failed\n",
