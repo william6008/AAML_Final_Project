@@ -7,8 +7,7 @@ OBJCOPY = $(TARGET_PREFIX)-objcopy
 
 BUILD_DIR ?= ../../build/boot
 
-# fence.i is explicitly named for current RISC-V assemblers.
-ARCH_FLAGS   := -march=rv32im_zifencei -mabi=ilp32
+ARCH_FLAGS   := -march=rv32imf -mabi=ilp32f
 COMMON_FLAGS := $(ARCH_FLAGS) -Os -g -ffunction-sections -fdata-sections -fno-builtin
 LDFLAGS      := $(ARCH_FLAGS) -T linker_bram.ld -nostartfiles -Wl,--gc-sections
 
