@@ -61,8 +61,10 @@ SYSCALLS_SRC := $(RUNTIME_DIR)/syscalls.c
 SYSCALLS_OBJ := $(TFLM_OBJ_DIR)/$(RUNTIME_DIR)/syscalls.o
 
 # RISC-V Compiled Params
-# Modern RISC-V assemblers require Zicsr to be named for mcycle reads.
-ARCH_FLAGS   := -march=rv32im_zicsr -mabi=ilp32 -mcmodel=medany
+# Default matches the course toolchain (SiFive GCC 10.1, multilib rv32im/ilp32).
+# Newer GCC (12+) needs Zicsr named for mcycle reads, e.g.
+#   make sw_build ARCH_FLAGS="-march=rv32im_zicsr -mabi=ilp32 -mcmodel=medany"
+ARCH_FLAGS   ?= -march=rv32im -mabi=ilp32 -mcmodel=medany
 DEFINES      := $(APP_DEFINES)
 ifeq ($(TFLM_MODEL_ENABLED),1)
 DEFINES      += -DTFLM_MODEL_ENABLED=1 \

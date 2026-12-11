@@ -18,13 +18,14 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Keep the adjacent BatchMatMul and nonadjacent FC hash experiments unmerged: they saved only 13 and 42 commands across five samples, respectively. Board testing remains deferred until tomorrow; then diagnose `!@#`, obtain menu inference, and measure real `Invoke()` mcycle before further hardware changes.
-2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
+1. Board inference now works (2026-12-11, see the section at the end): 5/5 public PASS, about 3.24G cycles per sample. The `!@#` stall was caused by building with `/opt/riscv` GCC 16. Always build with the course toolchain `riscv64-unknown-elf` (SiFive GCC 10.1).
+2. Measure per-op `mcycle` on the board, then choose between padded-row skipping (software) and multi-row weight reuse in the FC NPU path (hardware).
+3. Keep the adjacent BatchMatMul and nonadjacent FC hash experiments unmerged.
 
 ## Known evidence
 
 - Prior x86 baseline: five public BERT cases pass; fully connected dominated x86 TSC time.
-- Local toolchain exists at `/opt/riscv/bin/riscv32-unknown-elf-*`; pass `TARGET_PREFIX=/opt/riscv/bin/riscv32-unknown-elf` to make.
+- Do **not** build with `/opt/riscv/bin/riscv32-unknown-elf-*` (GCC 16): that image stalls after `!@#`. Use the default `riscv64-unknown-elf` (GCC 10.1), which grading uses.
 
 ## Current implementation and test state
 
@@ -71,3 +72,13 @@ Updated: 2026-12-11 (Asia/Taipei)
 - `codex/fc-nonadjacent-reuse` was tested only in x86 and rejected: exact outputs passed, but only 42 more GEMM commands were saved across five samples. See `reports/fc_nonadjacent_experiment_2026-12-11.md`; it was not merged or built for RV32.
 - `codex/cls-tail-row-limit`: exact graph signature enables temporary one-row shapes for the final residual/LayerNorm/FFN tail, restored before the next Invoke. Five public and five permuted inputs match previous outputs exactly, and a changed slice still disables CLS-only work. GEMM commands stay 29,285; host TSC 4.145B → 4.001B. RISC-V firmware built and linked successfully. See `reports/cls_tail_row_limit_2026-12-11.md`. No RTL changed after the successful 75 MHz synth/impl.
 - `codex/bmm-adjacent-reuse` was tested only in x86 and rejected: exact outputs passed, but only 13 more GEMM commands were saved across five samples. See `reports/bmm_adjacent_experiment_2026-12-11.md`; it was not merged or built for RV32.
+
+## Board result 2026-12-11 (SyncMeow)
+
+- Built with GCC 10 after two Makefile fixes:
+  - `hw/boot/Makefile` restored to the original `rv32imf/ilp32f`, because GCC 10 rejects `_zifencei`.
+  - `sw/Makefile` now uses `ARCH_FLAGS ?= -march=rv32im`, because `rv32im_zicsr` breaks the GCC 10 multilib (`cannot find -lstdc++`). GCC 12+ can override it from the command line.
+- `make prog`: setup WNS +0.058 ns, hold WHS +0.010 ns, all constraints met. The menu appears.
+- `t`, 5 public samples: 5 PASS / 0 FAIL. Cycles per sample: 3,245,921,962 / 3,242,817,937 / 3,242,027,600 / 3,244,117,206 / 3,244,776,158. Total 16,219,660,863 (216.3 s at 75 MHz), 16.2x fewer cycles than the original software baseline.
+- Cycles barely depend on the number of valid tokens, so padded rows are still fully computed.
+- Known issue: after inference, `printf("%.6f")` prints garbage. The original CPU does the same, so it is pre-existing. PASS/FAIL is unaffected.
