@@ -216,12 +216,15 @@ int ew_ab(int samples) {
     const bool ok_ref = run_once(s, /*disable_fast=*/true, ref_out);
     g_cur = g_fast;
     memset(aaml_ew::Hits(), 0, 5 * sizeof(uint32_t));
+    aaml_ew::GetState().pair_lut_hits = 0;
     aaml_gemm::control().block_calls = 0;
     aaml_gemm::control().requant_calls = 0;
     const bool ok_fast = run_once(s, /*disable_fast=*/false, fast_out);
     const uint32_t* h = aaml_ew::Hits();
     printf("sample %d fast-path hits: add/sub %u (of which LUT counted below), mul %u, sqdiff %u, mean %u, single-value LUT %u\n",
            s, h[0], h[1], h[2], h[3], h[4]);
+    printf("sample %d pair-LUT ADD nodes: %u\n", s,
+           aaml_ew::GetState().pair_lut_hits);
     printf("sample %d FC block commands: %u (CPU requant), %u (NPU requant)\n",
            s, aaml_gemm::control().block_calls,
            aaml_gemm::control().requant_calls);

@@ -36,10 +36,12 @@ namespace aaml_ew {
 struct State {
   uint32_t hits[5];  // nodes served: 0 ADD/SUB, 1 MUL, 2 SQDIFF, 3 MEAN, 4 LUT
   uint32_t disabled; // nonzero: use the TFLM reference kernels (x86 A/B)
+  uint32_t pair_lut_hits;
+  uint32_t pair_lut_disabled;
   uint32_t pad[2];
 };
 inline State& GetState() {
-  static State state;  // 32 bytes -> .bss, zeroed by crt0
+  static State state;  // larger than 8 bytes -> .bss, zeroed by crt0
   return state;
 }
 struct DisabledRef {

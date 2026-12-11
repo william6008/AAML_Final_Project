@@ -1,13 +1,14 @@
 # AAML Final Project handoff
 
-Updated: 2026-12-11 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last commit on `main` counts. The previous chronological log is in `reports/handoff_log_2026-12-10_11.md`.
+Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last commit on `main` counts. The previous chronological log is in `reports/handoff_log_2026-12-10_11.md`.
 
 ## Status
 
-- **`main` = a3b82bf** (pushed). Board result: 5/5 public PASS. Per sample: 712,827,148 / 709,745,806 / 709,883,296 / 712,725,543 / 708,582,857 cycles. Total **3,553,764,650**, 4.56x fewer than the previous `main` (75b8332, 16.22G).
+- **`main` = a0b90b6** (pushed; latest change was documentation). Board result from a3b82bf: 5/5 public PASS. Per sample: 712,827,148 / 709,745,806 / 709,883,296 / 712,725,543 / 708,582,857 cycles. Total **3,553,764,650**, 4.56x fewer than the previous `main` (75b8332, 16.22G).
 - Timing at 75 MHz: WNS +0.136 ns, WHS +0.009 ns, all constraints met. Utilization: LUT 49.5%, BRAM 27.4%, DSP 30.0%.
 - Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.
 - **Not yet done:** a fresh-clone `make prog && make run` on the board from `main`. Everything so far ran from a working tree.
+- **Isolated software experiment:** `codex/add-pair-lut` precomputes up to 40 exact two-input INT8 ADD tables in Prepare (2.5 MiB BSS). Five-sample x86 A/B: 1,545 node outputs equal and 26 ADD pair-table hits per sample; ADD host TSC 94.0M → 66.7M, whole-model host TSC essentially unchanged. Course GCC 10 firmware links. No board run, no RTL change, and no merge into `main`. See `reports/add_pair_lut_experiment.md`.
 
 ## What is on `main`
 

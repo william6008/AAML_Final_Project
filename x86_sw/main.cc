@@ -7,6 +7,7 @@
 #include "platform_config.h"
 #include "proj_menu.h"
 #include "profiler.h"
+#include "tensorflow/lite/micro/kernels/aaml_ew.h"
 
 #ifdef TFLM_MODEL_ENABLED
 #include "tflm_runner.h"
@@ -52,6 +53,8 @@ const Menu kMainMenu = {
 }  // namespace
 
 int main(int argc, char** argv) {
+  aaml_ew::GetState().pair_lut_disabled =
+      getenv("AAML_DISABLE_PAIR_LUT") ? 1u : 0u;
 #ifdef TFLM_MODEL_ENABLED
   if (argc == 2 && strcmp(argv[1], "--inspect") == 0) {
     extern void model_inspect(void);
