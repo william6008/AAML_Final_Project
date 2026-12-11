@@ -9,6 +9,7 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 - Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.
 - **Not yet done:** a fresh-clone `make prog && make run` on the board from `main`. Everything so far ran from a working tree.
 - **Isolated software experiment:** `codex/add-pair-lut` precomputes up to 40 exact two-input INT8 ADD tables in Prepare (2.5 MiB BSS). Five-sample x86 A/B: 1,545 node outputs equal and 26 ADD pair-table hits per sample; ADD host TSC 94.0M → 66.7M, whole-model host TSC essentially unchanged. Course GCC 10 firmware links. No board run, no RTL change, and no merge into `main`. See `reports/add_pair_lut_experiment.md`.
+- **Follow-on isolated experiment:** `codex/mul-pair-lut` builds on the ADD branch and adds up to 32 exact two-input INT8 MUL tables (2 MiB more BSS). Five-sample x86 A/B: 1,545 node outputs equal, 17 MUL table hits per sample; MUL host TSC 117.9M → 91.2M in one load-sensitive run. Course GCC 10 firmware links, with BSS ending at 0x635fb5a0 below the stack. No board run or merge into `main`. See `reports/mul_pair_lut_experiment.md`.
 
 ## What is on `main`
 
