@@ -60,14 +60,16 @@ module NPU (
     localparam B_ADDR = 4'd4;
     localparam B_DATA = 4'd5;
     localparam B_FLUSH = 4'd6;
-    localparam WRITE_SEND = 4'd7;
-    localparam WRITE_RESP = 4'd8;
-    localparam DONE = 4'd9;
+    localparam WRITE_ADDR = 4'd7;
+    localparam WRITE_PREP = 4'd8;
+    localparam WRITE_DATA = 4'd9;
+    localparam WRITE_RESP = 4'd10;
+    localparam DONE = 4'd11;
 
     reg [3:0] state_r;
     reg [31:0] scalar_a_r, scalar_b_r, scalar_funct7_r;
     reg [31:0] a_base_r, b_base_r, c_base_r;
-    reg [31:0] b_row_addr_r, c_addr_r;
+    reg [31:0] b_row_addr_r, c_write_addr_r;
     reg [15:0] n_r, k_r, row_r;
     reg signed [9:0] a_offset_r, b_offset_r;
     reg [11:0] word_count_r, word_index_r;
@@ -77,7 +79,9 @@ module NPU (
     reg signed [19:0] p0_r, p1_r, p2_r, p3_r;
     reg signed [21:0] lane_sum_r;
     reg [31:0] accum_r;
-    reg aw_sent_r, w_sent_r;
+    reg [31:0] c_words [0:255];
+    reg [31:0] c_word_r;
+    reg [8:0] c_buffer_count_r, c_write_count_r, c_write_index_r;
     reg axi_error_r;
 
     // Each packed word contains four signed INT8 lanes. Offsets are the
@@ -113,7 +117,7 @@ module NPU (
         ({2'b00, burst_words} > words_to_page) ?
         words_to_page[8:0] : burst_words;
     assign M_AXI_ARLEN = safe_burst_words[7:0] - 8'd1;
-    assign M_AXI_AWLEN = 8'd0;
+    assign M_AXI_AWLEN = c_write_count_r[7:0] - 8'd1;
     assign M_AXI_AWSIZE = 3'b010;
     assign M_AXI_ARSIZE = 3'b010;
     assign M_AXI_AWBURST = 2'b01;
@@ -129,15 +133,17 @@ module NPU (
     assign M_AXI_AWUSER = 16'd0;
     assign M_AXI_ARUSER = 16'd0;
     assign M_AXI_WSTRB = 4'b1111;
+    wire [10:0] c_words_to_page =
+        (13'd4096 - {1'b0, c_write_addr_r[11:0]}) >> 2;
     assign M_AXI_BREADY = (state_r == WRITE_RESP);
     assign M_AXI_RREADY = (state_r == A_DATA || state_r == B_DATA);
 
     always @(*) begin
-        M_AXI_AWADDR = c_addr_r;
-        M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
-        M_AXI_WDATA = accum_r;
-        M_AXI_WLAST = 1'b1;
-        M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
+        M_AXI_AWADDR = c_write_addr_r;
+        M_AXI_AWVALID = (state_r == WRITE_ADDR);
+        M_AXI_WDATA = c_word_r;
+        M_AXI_WLAST = (c_write_index_r + 9'd1 == c_write_count_r);
+        M_AXI_WVALID = (state_r == WRITE_DATA);
         M_AXI_ARADDR = next_read_addr;
         M_AXI_ARVALID = (state_r == A_ADDR || state_r == B_ADDR);
     end
@@ -149,6 +155,11 @@ module NPU (
             a_words[word_index_r[10:0]] <= M_AXI_RDATA;
         if (state_r == B_DATA && M_AXI_RVALID)
             a_word_r <= a_words[word_index_r[10:0]];
+        if (state_r == B_FLUSH && !mac_valid_r && !product_valid_r &&
+            !sum_valid_r && word_index_r == word_count_r)
+            c_words[c_buffer_count_r[7:0]] <= accum_r;
+        if (state_r == WRITE_PREP)
+            c_word_r <= c_words[c_write_index_r[7:0]];
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -163,7 +174,7 @@ module NPU (
             b_base_r <= 0;
             c_base_r <= 0;
             b_row_addr_r <= 0;
-            c_addr_r <= 0;
+            c_write_addr_r <= 0;
             n_r <= 0;
             k_r <= 0;
             row_r <= 0;
@@ -181,8 +192,9 @@ module NPU (
             p3_r <= 0;
             lane_sum_r <= 0;
             accum_r <= 0;
-            aw_sent_r <= 0;
-            w_sent_r <= 0;
+            c_buffer_count_r <= 0;
+            c_write_count_r <= 0;
+            c_write_index_r <= 0;
             axi_error_r <= 0;
         end else begin
             NPU_done <= 1'b0;
@@ -240,7 +252,10 @@ module NPU (
                                         word_index_r <= 0;
                                         row_r <= 0;
                                         b_row_addr_r <= b_base_r;
-                                        c_addr_r <= c_base_r;
+                                        c_write_addr_r <= c_base_r;
+                                        c_buffer_count_r <= 0;
+                                        c_write_count_r <= 0;
+                                        c_write_index_r <= 0;
                                         accum_r <= 0;
                                         mac_valid_r <= 0;
                                         product_valid_r <= 0;
@@ -294,20 +309,34 @@ module NPU (
                 B_FLUSH: begin
                     if (!mac_valid_r && !product_valid_r && !sum_valid_r) begin
                         if (word_index_r == word_count_r) begin
-                            aw_sent_r <= 0;
-                            w_sent_r <= 0;
-                            state_r <= WRITE_SEND;
+                            c_buffer_count_r <= c_buffer_count_r + 9'd1;
+                            if (c_buffer_count_r == 9'd255 ||
+                                {2'b00, c_buffer_count_r} + 11'd1 ==
+                                    c_words_to_page ||
+                                row_r + 16'd1 == n_r) begin
+                                c_write_count_r <= c_buffer_count_r + 9'd1;
+                                c_write_index_r <= 0;
+                                state_r <= WRITE_ADDR;
+                            end else begin
+                                row_r <= row_r + 16'd1;
+                                b_row_addr_r <= b_row_addr_r + {16'd0, k_r};
+                                word_index_r <= 0;
+                                accum_r <= 0;
+                                state_r <= B_ADDR;
+                            end
                         end else begin
                             state_r <= B_ADDR;
                         end
                     end
                 end
-                WRITE_SEND: begin
-                    if (M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
-                    if (M_AXI_WVALID && M_AXI_WREADY) w_sent_r <= 1'b1;
-                    if ((aw_sent_r || (M_AXI_AWVALID && M_AXI_AWREADY)) &&
-                        (w_sent_r || (M_AXI_WVALID && M_AXI_WREADY)))
-                        state_r <= WRITE_RESP;
+                WRITE_ADDR: if (M_AXI_AWREADY) state_r <= WRITE_PREP;
+                WRITE_PREP: state_r <= WRITE_DATA;
+                WRITE_DATA: if (M_AXI_WREADY) begin
+                    if (M_AXI_WLAST) state_r <= WRITE_RESP;
+                    else begin
+                        c_write_index_r <= c_write_index_r + 9'd1;
+                        state_r <= WRITE_PREP;
+                    end
                 end
                 WRITE_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
@@ -318,7 +347,9 @@ module NPU (
                     end else begin
                         row_r <= row_r + 16'd1;
                         b_row_addr_r <= b_row_addr_r + {16'd0, k_r};
-                        c_addr_r <= c_addr_r + 32'd4;
+                        c_write_addr_r <= c_write_addr_r +
+                                          {21'd0, c_write_count_r, 2'b00};
+                        c_buffer_count_r <= 0;
                         word_index_r <= 0;
                         accum_r <= 0;
                         state_r <= B_ADDR;
