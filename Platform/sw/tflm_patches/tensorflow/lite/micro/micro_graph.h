@@ -92,6 +92,9 @@ class MicroGraph {
     uint8_t* actions;
     int8_t* constant_values;
     TfLiteIntArray* first_row_fc_shapes[2];
+    TfLiteIntArray* cls_tail_original_shapes[26];
+    TfLiteIntArray* cls_tail_one_row_shapes[26];
+    bool cls_tail_one_row_enabled;
   };
   TfLiteStatus BuildPrunePlan(int subgraph_idx);
 
