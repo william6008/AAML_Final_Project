@@ -50,7 +50,7 @@ Without a `project.mk`, pass the model on the command line:
 make sw_build MODEL_FILE=bert_medium_int8.tflite MODEL_PROFILE=bert_stream_fe TENSOR_ARENA_SIZE=8000000
 ```
 
-On the board, menu key `t` runs TFLM inference over the public samples and prints PASS/FAIL and `Invoke()` cycles. Under `l`, `a` runs the basic platform tests. Project menu items are registered in `sw/project/proj_menu.cc`. One BERT sample takes about 11–13 minutes on the board, so validate on x86 first.
+On the board, menu key `t` runs TFLM inference over the public samples and prints PASS/FAIL and `Invoke()` cycles. Under `l`, `a` runs the basic platform tests. Project menu items are registered in `sw/project/proj_menu.cc`. One BERT sample now takes about 10 s on the board (`main`, a3b82bf); still validate on x86 first, since a board round trip costs a full `make prog`.
 
 ### Host (x86) builds
 
@@ -77,10 +77,11 @@ Each x86 tree overlays **its own** `tflm_patches/` copy, not `Platform/sw/tflm_p
 - The NPU is also its own 32-bit AXI4 master to shared DDR3 (0x60000000, 256 MB). That path is separate from the CPU D-cache, which uses 32-byte lines.
   - Before the NPU reads CPU-written data: `cbo_clean`, then `fence`.
   - Before the CPU reads NPU-written data: `cbo_invalidate` (`sw/app/cbo.h`).
-- `NPU.v` is a 4-lane INT8 vector×matrix (GEMV) engine.
-  - Commands go on `funct3=3`, selected by `funct7` 0–3: A/B base, C base + `{N,K}`, offsets, run.
-  - `gemm/gemm.h` (`aaml_gemm::DotRows`) drives it for both FC and BMM.
-  - FC calls it once per input row, so the full weight matrix is re-read for every row.
+- `NPU.v` commands go on `funct3=3`, selected by `funct7` (decoded on `[3:0]`); the full table is in `README.md`.
+  - 0–3: single-row GEMV (A/B base, C base + `{N,K}`, offsets, run). BMM uses it through `aaml_gemm::DotRows`.
+  - 4/5: block mode, 16 activation rows per weight pass, INT32 output.
+  - 6/7/8: block + requant (bias, TFLM double-rounding requant, clamp), INT8 rows written by the NPU. Per-tensor INT8 FC uses it through `fc_block::Run` (`reference/integer_ops/fully_connected.h`) and `aaml_gemm::DotRowsBlockRequant` (`gemm/gemm.h`).
+  - RTL tests are in `tests/` (`run_npu_block.sh`, `ooc_npu.tcl`).
 
 **Software build.**
 - `sw/Makefile` copies `tflite-micro` into `build/sw/src` and overlays `sw/tflm_patches/`.
@@ -100,8 +101,8 @@ Each x86 tree overlays **its own** `tflm_patches/` copy, not `Platform/sw/tflm_p
 
 ## Branches and records
 
-- **`main`:** CPU port at 75 MHz, GEMM NPU, exact software pruning, plus the x86 trees.
-  - Board result: 5/5 PASS, about 3.24G cycles per sample.
+- **`main`:** CPU port at 75 MHz, GEMM NPU, exact pruning, elementwise fast paths (O1), FC block NPU with requant (O2), plus the x86 trees.
+  - Board result (a3b82bf): 5/5 PASS, about 0.711G cycles per sample, 3.55G for 5.
 - **`codex/*` branches:** one per feature. `codex/gemm-workspace` is the integration branch.
 - **Status and evidence:** status is in `HANDOFF.md`, per-feature evidence in `reports/*.md`.
 - **Work log:** `records/<YYYYMMDD>.md`, append-only.
@@ -113,4 +114,4 @@ Each x86 tree overlays **its own** `tflm_patches/` copy, not `Platform/sw/tflm_p
 - If Vivado reports no `hw_axi` / "no supported debug core", the FPGA has reverted, for example to the flash image. Reprogram `build/out.bit`, then restart the server.
 - The bootloader does not invalidate the D-cache. Uploading a changed binary without reprogramming can corrupt the image. Use `make prog && make run` after software changes.
 - Globals with vtables may not get constructed in this runtime, which causes a silent hang. Prefer placement `new` inside functions.
-- After a BERT run, printf `%.6f` lines print garbage (`33Output[0]: Actual=0.0`) on both the old and new CPU. PASS/FAIL is computed before printing and is correct. This is a pre-existing software issue.
+- crt0 clears only `[__bss_start, __bss_end)`. `runtime/linker.ld` must keep `.sbss` / `.scommon` inside it; otherwise small statics hold garbage (this caused the old printf garbage after a BERT run).

@@ -1,21 +1,123 @@
-# Final Project: BERT-Medium Accelerator
+# Final Project: BERT-Medium INT8 Accelerator
 
-## Prepare-time optimization
+BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, Arty A7-100T) with TensorFlow Lite Micro. The work has three parts:
+- a custom NPU for FULLY_CONNECTED and BATCH_MATMUL;
+- exact software fast paths for the INT8 elementwise operators;
+- exact Prepare-time and runtime pruning.
 
-During `AllocateTensors()` / `Prepare`, the patched TFLM MicroGraph checks
-INT8 scalar MUL operators against all 256 possible input values using the
-prepared quantization parameters. If every value produces the same output,
-Invoke fills the output with that constant. A reverse tensor-liveness pass
-then skips only unused, side-effect-free FULLY_CONNECTED, BATCH_MATMUL,
-RESHAPE, and TRANSPOSE nodes. The original kernels run when this exact proof
-does not hold. This work is done once per interpreter preparation, outside
-the measured Invoke path. See `reports/attention_prune_2026-12-11.md`.
+The grading flow is unchanged: `make prog && make run`, then menu `t`.
 
-## Additional Comment
+## Results (board, `Invoke()` mcycle, 5 public samples, all PASS)
 
-`Platform/sw/project.mk` is intentionally tracked for the 8 MB tensor arena
-and bundled BERT model. The stock `make prog` / `make run` commands and menu
-remain the required grading flow. The current implementation passes five
-public samples in x86 emulation and builds for RV32; hardware inference and
-board `mcycle` measurements are pending. See `HANDOFF.md` for status and
-`reports/` for measurements.
+| Version (commit on `main`) | Total cycles | Per sample | vs. original software |
+|---|---:|---:|---:|
+| Original software baseline (65 MHz CPU) | ~263G (5 x test 0) | 52.69G (test 0) | 1x |
+| GEMM NPU + exact pruning, 75 MHz CPU (75b8332) | 16.22G | 3.24G | 16x |
+| + elementwise fast paths (O1, 3a0e148) | 9.18G | 1.84G | 29x |
+| + FC block mode, 16 rows per weight pass (O2-A, c5b5b1f) | 4.97G | 0.99G | 53x |
+| + bias/requant/clamp in the NPU (O2-B, 4667b2b) | **3.55G** | **0.71G** | **74x** |
+
+The clock is 75 MHz, set by `PLATFORM_CLOCK_HZ` in `Platform/sw/app/platform_config.h`. Post-route timing is met: WNS +0.136 ns, WHS +0.009 ns. Utilization is LUT 49.5%, BRAM 27.4%, DSP 30.0%.
+
+## Exactness
+
+Every optimization produces byte-identical outputs to the TFLM reference kernels for any input. None of them is an approximation, and none depends on the public test data. Each one falls into one of these groups:
+- the same integer arithmetic, reordered or done in hardware;
+- a runtime byte-equality check before reusing a previous result;
+- a Prepare-time proof that is checked against the actual quantization parameters, with the original kernel kept whenever the proof does not hold.
+
+The x86 host builds (`x86_sw/`) can compare every node's output with the reference path. See [Verification](#verification).
+
+## Prepare-time work (outside the timed `Invoke()`)
+
+These steps run once in `AllocateTensors()` / `Prepare` (patched `MicroGraph`, under `Platform/sw/tflm_patches/`):
+
+1. **Constant INT8 MUL proof.** For each scalar INT8 MUL, all 256 possible input values are evaluated with the prepared quantization parameters. If every value gives the same output, Invoke fills the output with that constant. Six of eight attention scale paths are constant in this model.
+2. **Liveness pruning.** A reverse tensor-liveness pass then skips only unused, side-effect-free FULLY_CONNECTED, BATCH_MATMUL, RESHAPE and TRANSPOSE nodes.
+3. **[CLS] tail.** Prepare checks the exact final graph signature (slice of row 0, residual, LayerNorm, FFN). Only if it matches does the tail run on row 0 alone; shapes are restored before the next Invoke. If the slice selected another row, the optimization would stay off.
+
+If a proof does not hold, the original kernels run. No weights are rewritten or reordered, the `.tflite` file is the original, and no lookup table is built at Prepare time. The O1/O2 work below needs no preprocessing.
+
+Details: `reports/attention_prune_2026-12-11.md`, `reports/cls_only_ffn_2026-12-11.md`, `reports/cls_tail_row_limit_2026-12-11.md`.
+
+## Runtime optimizations (inside `Invoke()`)
+
+### FULLY_CONNECTED on the NPU (O2-A, O2-B)
+The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gemm.h`.
+
+- **Row blocks.** The kernel sends 16 input rows per NPU command (`fc_block::Run`). The NPU loads the 16 activation rows into 16 BRAM banks once, then streams each weight row from DDR a single time. Every 32-bit weight word feeds 16 x 4 INT8 MACs (64 DSP48).
+  - Before this change, each of the 125 rows re-read the whole weight matrix, about 2.3 GB per inference. Now each weight is read about 8 times.
+- **Requant in hardware.** For the per-tensor INT8 FC that the TFLM kernel uses, the NPU also adds the INT32 bias and applies requant, zero point and clamp. It then writes the INT8 output rows itself.
+  - The requant is TFLM's double-rounding `MultiplyByQuantizedMultiplier` for `shift <= 0`:
+    - `h = (acc*M + 2^30) >> 31`;
+    - `q = (h >> r) + ((h & (2^r-1)) > ((2^r-1) >> 1) + (h < 0))`;
+    - then `+ zp` and clamp.
+  - `tests/requant_golden.cc` checks this formula against TFLM on 12.8M cases.
+  - While one weight row's 16 results are requantized, the next weight row is already streaming.
+- **Fallback.** Shapes the NPU does not support keep the CPU requant (O2-A path) or the per-row path. This covers `shift > 0`, no bias, output depth not a multiple of 4, and a single row (the pooler and classifier). The same applies when the NPU reports an error.
+- **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
+
+### BATCH_MATMUL on the NPU
+`reference/batch_matmul.h` uses the single-row GEMV command (one vector against N rows). An output row is reused only after a byte-exact comparison of its input vector. The SOFTMAX row reuse works the same way.
+
+### INT8 elementwise fast paths (O1)
+The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
+
+- **ADD / SUB / SQUARED_DIFFERENCE.** The per-operand rescale `R(x)` is a 256-entry table built from that call's own parameters (`R1[x] +- R2[y]`), then the output rescale and clamp. The results are the same integers as the reference.
+- **MUL.** The reference formula, specialised for the broadcast pattern.
+- **One single-valued operand.** The whole op becomes a 256-entry output table.
+- **MEAN over the last axis.** An exact integer sum, then the reference float finalization.
+- **Fallback.** Unsupported broadcasts and parameters (for example `output_shift > 0`) use the reference kernel.
+- **Verification.** Every model node, all 65,536 input pairs, plus random parameter sets (`x86_sw/tools/run_ew_verify.sh`).
+
+### Removed or limited work
+- Constant MUL outputs, dead FC/BMM nodes, and the [CLS] tail, from the Prepare-time proofs above.
+- Not done: skipping padded tokens. In this quantized model the attention mask has no effect (`SUB(1 - mask)` collapses to a constant), so padded rows do affect the result. Skipping them would not be exact.
+
+## NPU command set (`Platform/hw/srcs/NPU.v`)
+
+R-type CUSTOM-0, `funct3 = 3`; `funct7` selects the command (decoded on `funct7[3:0]`). One 32-bit AXI4 master to DDR, INCR bursts that never cross 4 KiB, single clock.
+
+| funct7 | rs1 | rs2 | Meaning |
+|---|---|---|---|
+| 0 | A base | B base | operand bases |
+| 1 | C base | `{N[31:16], K[15:0]}` | output base and shape |
+| 2 | A offset | B offset | 9-bit signed offsets (negated zero points) |
+| 3 | - | - | run single-row GEMV: `C[n] = sum_k (A[k]+oa)(B[n][k]+ob)`, K <= 8192 |
+| 4 | M (1..16) | A row stride (bytes) | block size |
+| 5 | - | - | run block: INT32 `C[n][m]` at `C + 64n + 4m`, K <= 2048 |
+| 6 | multiplier | `{act_max, act_min, out_zp, r[4:0]}` | requant parameters |
+| 7 | bias base | INT8 output base | bias and output |
+| 8 | - | - | run block + requant: INT8 `Y[m][n]` at `out + m*N + n`, N%4 == 0, N <= 2048 |
+
+The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error response. On any non-zero status the software falls back to the CPU path. Coherence is handled in software: `cbo_clean` of data the NPU reads and of the output range, then `fence`, then the command, then `cbo_invalidate` of the output range.
+
+## Hardware and platform changes
+
+- CPU: decoupled-frontend RV32IM core with a pipelined I-cache, ported from CUSTOM_SoC_Platform, at 75 MHz (the original core reaches only 65 MHz). Ports, CSR/mcycle, AXI and the memory map are unchanged.
+- `Platform/sw/runtime/linker.ld`: `.sbss` / `.scommon` now fall inside `[__bss_start, __bss_end)`, so crt0 zeroes them. Before this, small zero-initialized statics held DDR garbage, which also corrupted the `printf("%.6f")` lines after inference.
+- Not changed: `build_SoC.tcl`, `.xdc`, the memory map, AXI master/slave settings, the NPU M_AXI width (32-bit), mcycle logic, and the `make prog` / `make run` / menu flow.
+
+## Build and run
+
+Run from `Platform/`, using the course toolchain (SiFive GCC 10.1 `riscv64-unknown-elf`). `Platform/sw/project.mk` is tracked on purpose: it selects `bert_medium_int8.tflite`, `bert_stream_fe` and the 8 MB tensor arena.
+
+```bash
+make prog
+make run      # menu: t = inference on the public samples (PASS/FAIL + cycles)
+```
+
+On the board, `l` then `o` prints a per-node cycle profile for one sample.
+
+## Verification
+
+| What | How | Result |
+|---|---|---|
+| Whole model, every node | x86 `GEMM_EMULATE=1` build, `./build-gemm-emulate/main --ew-ab 5`: reference kernels vs. all fast paths | 1545 node outputs and logits byte-identical |
+| NPU RTL | `tests/run_npu_block.sh` (iverilog): random AXI backpressure and latency, AXI stability checks, SLVERR, whole-memory compare against a golden model | 9/9 runs, 20/20 RTL mutants detected |
+| FC block path | `tests/run_fc_block_test.sh`: per-tensor and per-channel, batch 1..125, duplicate rows, declined shapes | 230 cases PASS |
+| Requant formula | `tests/run_requant_golden.sh` | 12,802,912 cases equal to TFLM |
+| Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
+| Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
+
+Reports with measurements and design notes are in `reports/`; the work log is in `records/`.
