@@ -16,6 +16,9 @@ module npu_gemm_tb;
     wire [3:0] awcache, arcache, awqos, arqos, wstrb;
     wire [15:0] awuser, aruser;
     reg writing = 0;
+    reg stalled_w = 0;
+    reg [31:0] stalled_wdata = 0;
+    reg stalled_wlast = 0;
     reg [31:0] write_addr = 0;
     reg [8:0] write_beat = 0, write_length = 0;
     wire awready, wready;
@@ -73,7 +76,16 @@ module npu_gemm_tb;
             read_beat <= 0;
             writing <= 0;
             write_beat <= 0;
+            stalled_w <= 0;
         end else begin
+            if (stalled_w && (!wvalid || wdata !== stalled_wdata ||
+                              wlast !== stalled_wlast))
+                $fatal(1, "W channel changed while stalled");
+            stalled_w <= wvalid && !wready;
+            if (wvalid && !wready) begin
+                stalled_wdata <= wdata;
+                stalled_wlast <= wlast;
+            end
             if (arvalid && arready) begin
                 if (araddr[1:0] != 0 || arsize != 3'b010 ||
                     arburst != 2'b01 ||

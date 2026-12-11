@@ -135,6 +135,8 @@ module NPU (
     assign M_AXI_WSTRB = 4'b1111;
     wire [10:0] c_words_to_page =
         (13'd4096 - {1'b0, c_write_addr_r[11:0]}) >> 2;
+    wire [7:0] c_read_index = c_write_index_r[7:0] +
+                              ((state_r == WRITE_DATA) ? 8'd1 : 8'd0);
     assign M_AXI_BREADY = (state_r == WRITE_RESP);
     assign M_AXI_RREADY = (state_r == A_DATA || state_r == B_DATA);
 
@@ -158,8 +160,9 @@ module NPU (
         if (state_r == B_FLUSH && !mac_valid_r && !product_valid_r &&
             !sum_valid_r && word_index_r == word_count_r)
             c_words[c_buffer_count_r[7:0]] <= accum_r;
-        if (state_r == WRITE_PREP)
-            c_word_r <= c_words[c_write_index_r[7:0]];
+        if (state_r == WRITE_PREP ||
+            (state_r == WRITE_DATA && M_AXI_WREADY && !M_AXI_WLAST))
+            c_word_r <= c_words[c_read_index];
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -335,7 +338,6 @@ module NPU (
                     if (M_AXI_WLAST) state_r <= WRITE_RESP;
                     else begin
                         c_write_index_r <= c_write_index_r + 9'd1;
-                        state_r <= WRITE_PREP;
                     end
                 end
                 WRITE_RESP: if (M_AXI_BVALID) begin
