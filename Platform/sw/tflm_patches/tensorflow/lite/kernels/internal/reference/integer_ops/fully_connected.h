@@ -16,6 +16,7 @@ limitations under the License.
 #define TENSORFLOW_LITE_KERNELS_INTERNAL_REFERENCE_INTEGER_OPS_FULLY_CONNECTED_H_
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 #include "gemm.h"
@@ -24,6 +25,27 @@ limitations under the License.
 
 namespace tflite {
 namespace reference_integer_ops {
+
+// The hash is only a lookup hint. Byte equality is required before reuse, so
+// collisions may miss an opportunity but cannot change an output.
+inline int ReusableFcRow(const int8_t* input, int row, int depth,
+                         bool use_hash, int* recent) {
+  const int8_t* current = input + row * depth;
+  if (row > 0 &&
+      std::memcmp(current, current - depth, depth) == 0) return row - 1;
+  if (!use_hash) return -1;
+
+  uint32_t hash = 2166136261u;
+  for (int i = 0; i < depth; ++i)
+    hash = (hash ^ static_cast<uint8_t>(current[i])) * 16777619u;
+  const int slot = hash & 127;
+  const int previous = recent[slot];
+  if (previous >= 0 &&
+      std::memcmp(current, input + previous * depth, depth) == 0)
+    return previous;
+  recent[slot] = row;
+  return -1;
+}
 
 // For per-channel functions, since it is defined in quantization spec that
 // weights are symmetric
@@ -52,12 +74,16 @@ inline void FullyConnectedPerChannel(
   const int output_depth = output_shape.Dims(1);
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
+  const bool check_rows = output_depth >= 16 && accum_depth >= 16;
+  const bool use_hash = check_rows && batches >= 3;
+  int recent[128];
+  if (use_hash) std::fill(recent, recent + 128, -1);
   for (int b = 0; b < batches; ++b) {
-    if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
-        std::memcmp(input_data + b * accum_depth,
-                    input_data + (b - 1) * accum_depth, accum_depth) == 0) {
+    const int same = check_rows ? ReusableFcRow(
+        input_data, b, accum_depth, use_hash, recent) : -1;
+    if (same >= 0) {
       std::memcpy(output_data + b * output_depth,
-                  output_data + (b - 1) * output_depth, output_depth);
+                  output_data + same * output_depth, output_depth);
       continue;
     }
     const int32_t* gemm_acc = aaml_gemm::DotRows(
@@ -148,12 +174,16 @@ inline void FullyConnected(
   const int output_depth = output_shape.Dims(output_dim_count - 1);
   TFLITE_DCHECK_LE(output_depth, filter_shape.Dims(filter_dim_count - 2));
   const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
+  const bool check_rows = output_depth >= 16 && accum_depth >= 16;
+  const bool use_hash = check_rows && batches >= 3;
+  int recent[128];
+  if (use_hash) std::fill(recent, recent + 128, -1);
   for (int b = 0; b < batches; ++b) {
-    if (b > 0 && output_depth >= 16 && accum_depth >= 16 &&
-        std::memcmp(input_data + b * accum_depth,
-                    input_data + (b - 1) * accum_depth, accum_depth) == 0) {
+    const int same = check_rows ? ReusableFcRow(
+        input_data, b, accum_depth, use_hash, recent) : -1;
+    if (same >= 0) {
       std::memcpy(output_data + b * output_depth,
-                  output_data + (b - 1) * output_depth, output_depth);
+                  output_data + same * output_depth, output_depth);
       continue;
     }
     const int32_t* gemm_acc = aaml_gemm::DotRows(
