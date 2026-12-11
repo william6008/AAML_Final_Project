@@ -4,7 +4,7 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Current work
 
-- Workspace: `codex/gemm-workspace`. The validated `codex/cls-tail-row-limit` feature has been merged. Isolated `codex/fc-nonadjacent-reuse` and `codex/bmm-adjacent-reuse` branches are rejected experiments outside the workspace.
+- Workspace: `codex/gemm-workspace`. The validated `codex/npu-burst-results` feature has been merged. Isolated `codex/fc-nonadjacent-reuse` and `codex/bmm-adjacent-reuse` branches are rejected experiments outside the workspace.
 - `codex/gemm-kernel` includes the completed `codex/attention-constant-prune` feature; both have been merged into the workspace.
 - Board detected in WSL as FT2232C/D/H with `/dev/ttyUSB0` and `/dev/ttyUSB1`.
 - `main` was pulled to `bf027c1` before branching.
@@ -18,8 +18,9 @@ Updated: 2026-12-11 (Asia/Taipei)
 
 ## Next actions
 
-1. Keep the adjacent BatchMatMul and nonadjacent FC hash experiments unmerged: they saved only 13 and 42 commands across five samples, respectively. Board testing remains deferred until tomorrow; then diagnose `!@#`, obtain menu inference, and measure real `Invoke()` mcycle before further hardware changes.
-2. Later, diagnose the board stall after `crt0` prints `!@#`, run `t`, and collect public PASS/FAIL and `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. The user asked to defer board programming for this round.
+1. Keep the adjacent BatchMatMul and nonadjacent FC hash experiments unmerged: they saved only 13 and 42 commands across five samples, respectively.
+2. Board testing remains deferred until the next session. Diagnose the stall after `crt0` prints `!@#`, run `t` through the original menu, and collect public PASS/FAIL and actual `Invoke()` mcycle. Hardware inference has **not** yet passed or produced valid cycle data. Avoid changing `make prog`, `make run`, or the submission flow.
+3. With board cycles available, compare actual GEMM/CPU bottlenecks against the current host and RTL estimates. The most promising larger hardware step is multirow GEMM that reuses FC weights; it needs its own feature branch and full validation. The burst-write change saves only 0.6% idealized RTL cycles for N=512, K=512, so measure its board value before assuming a whole-model gain.
 
 ## Known evidence
 
@@ -71,3 +72,4 @@ Updated: 2026-12-11 (Asia/Taipei)
 - `codex/fc-nonadjacent-reuse` was tested only in x86 and rejected: exact outputs passed, but only 42 more GEMM commands were saved across five samples. See `reports/fc_nonadjacent_experiment_2026-12-11.md`; it was not merged or built for RV32.
 - `codex/cls-tail-row-limit`: exact graph signature enables temporary one-row shapes for the final residual/LayerNorm/FFN tail, restored before the next Invoke. Five public and five permuted inputs match previous outputs exactly, and a changed slice still disables CLS-only work. GEMM commands stay 29,285; host TSC 4.145B → 4.001B. RISC-V firmware built and linked successfully. See `reports/cls_tail_row_limit_2026-12-11.md`. No RTL changed after the successful 75 MHz synth/impl.
 - `codex/bmm-adjacent-reuse` was tested only in x86 and rejected: exact outputs passed, but only 13 more GEMM commands were saved across five samples. See `reports/bmm_adjacent_experiment_2026-12-11.md`; it was not merged or built for RV32.
+- `codex/npu-burst-results` buffers up to 256 INT32 results and writes 32-bit AXI INCR bursts, split at 4 KiB boundaries. RTL testbench checks the same arithmetic and AXI backpressure on N=3/K=1032, N=128/K=64, and N=512/K=512. Compared with the previous NPU, idealized cycles are 1335→1334, 3857→3484, and 86182→85677, respectively; the large shape uses 3 bursts instead of 512 single writes. Standalone Vivado 2024.1 synth/impl passed at 75 MHz: setup WNS +0.175 ns, hold WHS +0.009 ns, 28,989 LUT, 30,385 FF, 21.5 BRAM tiles, 4 DSP. NPU uses 928 LUT, 557 FF, 2 RAMB36 and 1 RAMB18. The first synth attempt was lost when WSL restarted; a second completed. Four generated `.xci` metadata diffs were restored. See `reports/npu_burst_results.md`. No board programming or FPGA mcycle measurement in this round.
