@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "menu.h"
 #include "perf.h"
@@ -49,7 +50,13 @@ const Menu kMainMenu = {
 
 }  // namespace
 
-int main(void) {
+int main(int argc, char** argv) {
+#ifdef TFLM_MODEL_ENABLED
+  if (argc == 2 && strcmp(argv[1], "--run-once") == 0) {
+    tflm_run_inference();
+    return 0;
+  }
+#endif
   menu_run(&kMainMenu);
   return 0;
 }
