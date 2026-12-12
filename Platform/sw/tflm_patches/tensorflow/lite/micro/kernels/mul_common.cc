@@ -33,17 +33,25 @@ struct MulDataWithPairLut {
   OpDataMul op;
   const int8_t* pair_lut;
 };
-constexpr int kMaxMulPairLuts = 32;
+constexpr int kMaxMulPairLuts = 48;
 int8_t mul_pair_luts[kMaxMulPairLuts][65536];
 struct MulPairKey { int32_t v[7]; };
 MulPairKey mul_pair_keys[kMaxMulPairLuts];
 int mul_pair_count;
 
-bool SameMulShape(const TfLiteTensor* a, const TfLiteTensor* b) {
-  if (a->dims->size != b->dims->size) return false;
-  for (int i = 0; i < a->dims->size; ++i)
-    if (a->dims->data[i] != b->dims->data[i]) return false;
-  return true;
+struct PairLookup {
+  const int8_t* table;
+  inline int8_t operator()(int8_t x, int8_t y) const {
+    return table[(uint16_t(uint8_t(x)) << 8) | uint8_t(y)];
+  }
+};
+bool FullOrRowMulShape(const TfLiteTensor* in, const TfLiteTensor* out) {
+  if (in->dims->size != out->dims->size || in->dims->size < 1) return false;
+  const int last = in->dims->size - 1;
+  for (int i = 0; i < last; ++i)
+    if (in->dims->data[i] != out->dims->data[i]) return false;
+  return in->dims->data[last] == out->dims->data[last] ||
+         in->dims->data[last] == 1;
 }
 }  // namespace
 
@@ -121,8 +129,8 @@ TfLiteStatus MulPrepare(TfLiteContext* context, TfLiteNode* node) {
   TfLiteTensor* y = micro_context->AllocateTempInputTensor(node, kMulInput2Tensor);
   TfLiteTensor* out = micro_context->AllocateTempOutputTensor(node, kMulOutputTensor);
   if (x && y && out && x->type == kTfLiteInt8 && y->type == kTfLiteInt8 &&
-      out->type == kTfLiteInt8 && SameMulShape(x, out) &&
-      SameMulShape(y, out) && out->bytes >= 1024) {
+      out->type == kTfLiteInt8 && FullOrRowMulShape(x, out) &&
+      FullOrRowMulShape(y, out) && out->bytes >= 1024) {
     const MulPairKey key = {{data->input1_zero_point,
                              data->input2_zero_point, data->output_zero_point,
                              data->output_multiplier, data->output_shift,
@@ -179,19 +187,19 @@ TfLiteStatus EvalMulQuantizedReference(TfLiteContext* context, TfLiteNode* node,
   if (input1->type == kTfLiteInt8 && !aaml_ew::Disabled() &&
       !aaml_ew::GetState().pair_lut_disabled &&
       !aaml_ew::GetState().mul_pair_lut_disabled && extra->pair_lut &&
-      aaml_ew::Classify(tflite::micro::GetTensorShape(input1),
-                        tflite::micro::GetTensorShape(output)) == aaml_ew::kFull &&
-      aaml_ew::Classify(tflite::micro::GetTensorShape(input2),
-                        tflite::micro::GetTensorShape(output)) == aaml_ew::kFull) {
-    const int8_t* x = tflite::micro::GetTensorData<int8_t>(input1);
-    const int8_t* y = tflite::micro::GetTensorData<int8_t>(input2);
-    int8_t* out = tflite::micro::GetTensorData<int8_t>(output);
-    const int count = tflite::micro::GetTensorShape(output).FlatSize();
-    for (int i = 0; i < count; ++i)
-      out[i] = extra->pair_lut[(uint16_t(uint8_t(x[i])) << 8) | uint8_t(y[i])];
-    ++aaml_ew::Hits()[1];
-    ++aaml_ew::GetState().mul_pair_lut_hits;
-    return kTfLiteOk;
+      (!need_broadcast ||
+       !aaml_ew::GetState().mul_broadcast_pair_lut_disabled)) {
+    const PairLookup lookup = {extra->pair_lut};
+    if (aaml_ew::Run(tflite::micro::GetTensorShape(input1),
+                     tflite::micro::GetTensorData<int8_t>(input1),
+                     tflite::micro::GetTensorShape(input2),
+                     tflite::micro::GetTensorData<int8_t>(input2),
+                     tflite::micro::GetTensorShape(output),
+                     tflite::micro::GetTensorData<int8_t>(output), lookup)) {
+      ++aaml_ew::Hits()[1];
+      ++aaml_ew::GetState().mul_pair_lut_hits;
+      return kTfLiteOk;
+    }
   }
   if (input1->type == kTfLiteInt8 &&
       aaml_ew::TryMul(op_params, tflite::micro::GetTensorShape(input1),

@@ -44,7 +44,8 @@ struct State {
   uint32_t sqdiff_pair_lut_disabled;
   uint32_t sub_pair_lut_hits;
   uint32_t sub_pair_lut_disabled;
-  uint32_t pad[2];
+  uint32_t mul_broadcast_pair_lut_disabled;
+  uint32_t pad[1];
 };
 inline State& GetState() {
   static State state;  // larger than 8 bytes -> .bss, zeroed by crt0

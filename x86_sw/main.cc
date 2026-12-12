@@ -57,6 +57,8 @@ int main(int argc, char** argv) {
       getenv("AAML_DISABLE_PAIR_LUT") ? 1u : 0u;
   aaml_ew::GetState().mul_pair_lut_disabled =
       getenv("AAML_DISABLE_MUL_PAIR_LUT") ? 1u : 0u;
+  aaml_ew::GetState().mul_broadcast_pair_lut_disabled =
+      getenv("AAML_DISABLE_MUL_BROADCAST_PAIR_LUT") ? 1u : 0u;
   aaml_ew::GetState().sqdiff_pair_lut_disabled =
       getenv("AAML_DISABLE_SQDIFF_PAIR_LUT") ? 1u : 0u;
   aaml_ew::GetState().sub_pair_lut_disabled =
@@ -81,6 +83,11 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--run-once") == 0) {
     tflm_run_inference();
+    return 0;
+  }
+  if (argc == 2 && strcmp(argv[1], "--profile-once") == 0) {
+    tflm_run_inference();
+    print_op_profile();
     return 0;
   }
 #endif

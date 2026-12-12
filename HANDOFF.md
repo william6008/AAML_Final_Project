@@ -13,6 +13,8 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 - **Further isolated experiment:** `codex/sqdiff-pair-lut` builds on the MUL branch and adds up to 24 exact INT8 SQUARED_DIFFERENCE pair tables (1.5 MiB more BSS). Five-sample x86 A/B: 1,545 node outputs equal, 17 SQDIFF table hits per sample; SQDIFF host TSC 38.9M → 9.6M in one run. Course GCC 10 firmware links, with BSS ending at 0x6377c864 below the stack. No board run or merge into `main`. See `reports/sqdiff_pair_lut_experiment.md`.
 - **Latest isolated experiment:** `codex/sub-pair-lut` builds on SQDIFF and adds up to 24 exact INT8 SUB pair tables (1.5 MiB more BSS; combined four types 7.5 MiB). Five-sample x86 A/B: 1,545 node outputs equal, 17 SUB table hits per sample; SUB host TSC 41.8M → 8.0M in one run. Course GCC 10 firmware links, with BSS ending at 0x638fdc68 below the stack. No board run or merge into `main`. See `reports/sub_pair_lut_experiment.md`.
 
+- **Newest isolated experiment:** `codex/mul-broadcast-pair-lut` builds on SUB and extends the MUL pair table to last-axis row broadcast. MUL table hits rise from 17 to 34 per sample; five-sample x86 A/B compares 1,545 node outputs with zero differences. Capacity is 48 MUL tables (3 MiB), combined four types 8.5 MiB. Course GCC 10 firmware links, with BSS ending at 0x639fe4a8. Warmed x86 timing did not show a reliable improvement; the board profile must decide whether to merge. See `reports/mul_broadcast_pair_lut_experiment.md`.
+
 ## What is on `main`
 
 | Step | Commit | Board, 5 samples | What it does | Evidence |
@@ -33,7 +35,7 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 ## Candidate next steps (ranked by expected gain)
 
 1. **Elementwise, about 0.48G per sample.** The arithmetic path runs at 56-69 cycles per element and the LUT path at about 16.
-   - Ideas: 2D LUTs or tighter loops (O1 report, about 0.25-0.3G); MEAN with word loads; fusing elementwise chains such as LayerNorm.
+   - The five isolated pair-table branches implement 2D LUTs for ADD, MUL, SQUARED_DIFFERENCE and SUB, including MUL row broadcast. Measure their FPGA benefit before merging; other ideas are tighter loops or fusing elementwise chains such as LayerNorm.
    - Every change must stay exact for any input. Verify with `x86_sw/tools/run_ew_verify.sh` and `--ew-ab 5`.
 2. **BATCH_MATMUL** still uses the single-row GEMV path. Measure its share first.
    - William's `codex/npu-burst-results` (also merged into `codex/gemm-workspace`, not on `main`) buffers single-row results into AXI bursts. It is RTL-only: idealized -0.6% at N=512.
