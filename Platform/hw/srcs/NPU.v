@@ -129,6 +129,7 @@ module NPU (
     // Block + requant mode state.
     reg rq_mode_r;
     reg weight_burst_open_r;   // last word of row accepted without RLAST
+    reg next_weight_requested_r;
     reg [31:0] rq_mult_r;
     reg [4:0] rq_shift_r;
     reg [31:0] rq_mask_r;            // 2^r - 1
@@ -174,7 +175,12 @@ module NPU (
         $signed({{2{p2_r[19]}}, p2_r}) + $signed({{2{p3_r[19]}}, p3_r});
     wire [31:0] lane_sum_ext = {{10{lane_sum_r[21]}}, lane_sum_r};
 
-    wire [11:0] words_remaining = word_count_r - word_index_r;
+    // At the end of a complete packed row the ordinary read address already
+    // points to the next row. Offer its first burst while the old MAC drains.
+    wire next_weight_row = state_r == B_FLUSH && rq_mode_r && !weight_burst_open_r &&
+                           word_index_r == word_count_r && row_r + 16'd1 != n_r;
+    wire [11:0] words_remaining = next_weight_row ? word_count_r :
+                                                    word_count_r - word_index_r;
     wire rq_busy = rq_issue_r | rq_v0 | rq_v1 | rq_v2 | rq_v3 | rq_v4 |
                    rq_v5 | rq_v6;
     // One B row is finished: snapshot the accumulators for the requant unit
@@ -206,8 +212,9 @@ module NPU (
     // RQ commands require N divisible by four; an even row has a successor.
     // Two K=512 rows fit in one legal 256-word burst. The 4 KiB cap below
     // also applies to joined rows and can end the burst inside either row.
-    wire pair_weights = state_r == B_ADDR && rq_mode_r && !row_r[0] &&
-                        word_index_r == 0 && k_r == 16'd512;
+    wire pair_weights = rq_mode_r && k_r == 16'd512 &&
+        ((state_r == B_ADDR && !row_r[0] && word_index_r == 0) ||
+         (next_weight_row && row_r[0]));
     wire [8:0] burst_words =
         pair_weights ? 9'd256 :
         (words_remaining > 12'd256) ? 9'd256 : words_remaining[8:0];
@@ -242,7 +249,7 @@ module NPU (
         M_AXI_ARADDR = next_read_addr;
         M_AXI_ARVALID =
             (state_r == A_ADDR || state_r == B_ADDR || state_r == LA_ADDR ||
-             state_r == BI_ADDR);
+             state_r == BI_ADDR || (next_weight_row && !next_weight_requested_r));
         if (state_r == OB_AW || state_r == OB_RD || state_r == OB_W) begin
             M_AXI_AWVALID = (state_r == OB_AW);
             M_AXI_WVALID = (state_r == OB_W);
@@ -429,6 +436,7 @@ module NPU (
             wb_w_done_r <= 0;
             rq_mode_r <= 0;
             weight_burst_open_r <= 0;
+            next_weight_requested_r <= 0;
             rq_mult_r <= 0;
             rq_shift_r <= 0;
             rq_mask_r <= 0;
@@ -668,6 +676,8 @@ module NPU (
                     end
                 end
                 B_FLUSH: begin
+                    if (next_weight_row && M_AXI_ARVALID && M_AXI_ARREADY)
+                        next_weight_requested_r <= 1'b1;
                     if (rq_mode_r) begin
                         // Requant mode: hand the row to the requant unit (it
                         // waits for the previous row) and stream the next one.
@@ -678,7 +688,10 @@ module NPU (
                                 row_r <= row_r + 16'd1;
                                 b_row_addr_r <= b_row_addr_r + {16'd0, k_r};
                                 word_index_r <= 0;
-                                state_r <= weight_burst_open_r ? B_DATA : B_ADDR;
+                                next_weight_requested_r <= 1'b0;
+                                state_r <= (weight_burst_open_r || next_weight_requested_r ||
+                                            M_AXI_ARREADY) ?
+                                           B_DATA : B_ADDR;
                             end
                         end else if (!mac_valid_r && !product_valid_r &&
                                      !sum_valid_r &&
