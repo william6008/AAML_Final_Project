@@ -91,7 +91,6 @@ module NPU (
     localparam BI_DATA = 5'd14;
     localparam OB_WAIT = 5'd15;   // wait for the requant unit, start write-out
     localparam OB_AW = 5'd16;     // output write-out: address
-    localparam OB_RD = 5'd17;     //   read the output BRAM
     localparam OB_W = 5'd18;      //   one W beat
     localparam OB_RESP = 5'd19;   //   B response
     localparam BLK_M = 16;
@@ -236,7 +235,7 @@ module NPU (
         M_AXI_ARVALID =
             (state_r == A_ADDR || state_r == B_ADDR || state_r == LA_ADDR ||
              state_r == BI_ADDR);
-        if (state_r == OB_AW || state_r == OB_RD || state_r == OB_W) begin
+        if (state_r == OB_AW || state_r == OB_W) begin
             M_AXI_AWVALID = (state_r == OB_AW);
             M_AXI_WVALID = (state_r == OB_W);
             M_AXI_WDATA = ob_dout_r[ob_row_r[3:0]];
@@ -275,7 +274,7 @@ module NPU (
     wire [3:0] rq_be6 = 4'b0001 << rq_n_r[1:0];
     // ob_word_r is the next unread word. Prime the bank once per burst,
     // then replace its registered output only as the AXI beat is accepted.
-    wire ob_fetch = state_r == OB_RD ||
+    wire ob_fetch = (state_r == OB_AW && M_AXI_AWREADY) ||
                     (state_r == OB_W && M_AXI_WREADY && !M_AXI_WLAST);
     genvar go;
     integer ob;
@@ -730,9 +729,6 @@ module NPU (
                 end
                 OB_AW: if (M_AXI_AWREADY) begin
                     ob_beat_r <= 0;
-                    state_r <= OB_RD;
-                end
-                OB_RD: begin
                     ob_word_r <= ob_word_r + 9'd1;
                     state_r <= OB_W;
                 end
