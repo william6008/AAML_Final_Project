@@ -42,6 +42,8 @@ struct State {
   uint32_t mul_pair_lut_disabled;
   uint32_t sqdiff_pair_lut_hits;
   uint32_t sqdiff_pair_lut_disabled;
+  uint32_t sub_pair_lut_hits;
+  uint32_t sub_pair_lut_disabled;
   uint32_t pad[2];
 };
 inline State& GetState() {

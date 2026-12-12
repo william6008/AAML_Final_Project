@@ -219,6 +219,7 @@ int ew_ab(int samples) {
     aaml_ew::GetState().pair_lut_hits = 0;
     aaml_ew::GetState().mul_pair_lut_hits = 0;
     aaml_ew::GetState().sqdiff_pair_lut_hits = 0;
+    aaml_ew::GetState().sub_pair_lut_hits = 0;
     aaml_gemm::control().block_calls = 0;
     aaml_gemm::control().requant_calls = 0;
     const bool ok_fast = run_once(s, /*disable_fast=*/false, fast_out);
@@ -231,6 +232,8 @@ int ew_ab(int samples) {
            aaml_ew::GetState().mul_pair_lut_hits);
     printf("sample %d pair-LUT SQDIFF nodes: %u\n", s,
            aaml_ew::GetState().sqdiff_pair_lut_hits);
+    printf("sample %d pair-LUT SUB nodes: %u\n", s,
+           aaml_ew::GetState().sub_pair_lut_hits);
     printf("sample %d FC block commands: %u (CPU requant), %u (NPU requant)\n",
            s, aaml_gemm::control().block_calls,
            aaml_gemm::control().requant_calls);

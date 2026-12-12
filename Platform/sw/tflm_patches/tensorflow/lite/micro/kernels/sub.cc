@@ -29,12 +29,81 @@ limitations under the License.
 #include "tensorflow/lite/kernels/op_macros.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/micro_log.h"
+#include <string.h>
 
 namespace tflite {
 
+namespace {
+struct SubDataWithPairLut {
+  OpDataSub op;
+  const int8_t* pair_lut;
+};
+constexpr int kMaxSubPairLuts = 24;
+int8_t sub_pair_luts[kMaxSubPairLuts][65536];
+struct SubPairKey { int32_t v[12]; };
+SubPairKey sub_pair_keys[kMaxSubPairLuts];
+int sub_pair_count;
+struct PairLookup {
+  const int8_t* table;
+  inline int8_t operator()(int8_t x, int8_t y) const {
+    return table[(uint16_t(uint8_t(x)) << 8) | uint8_t(y)];
+  }
+};
+}  // namespace
+
 void* SubInit(TfLiteContext* context, const char* buffer, size_t length) {
   TFLITE_DCHECK(context->AllocatePersistentBuffer != nullptr);
-  return context->AllocatePersistentBuffer(context, sizeof(OpDataSub));
+  auto* data = static_cast<SubDataWithPairLut*>(
+      context->AllocatePersistentBuffer(context, sizeof(SubDataWithPairLut)));
+  if (data) data->pair_lut = nullptr;
+  return data;
+}
+
+TfLiteStatus SubPreparePairLut(TfLiteContext* context, TfLiteNode* node) {
+  TF_LITE_ENSURE_STATUS(SubPrepare(context, node));
+  auto* data = static_cast<SubDataWithPairLut*>(node->user_data);
+  auto* micro_context = tflite::GetMicroContext(context);
+  TfLiteTensor* out =
+      micro_context->AllocateTempOutputTensor(node, kSubOutputTensor);
+  if (out && out->type == kTfLiteInt8 && out->bytes >= 1024 &&
+      data->op.output_shift <= 0) {
+    const OpDataSub& d = data->op;
+    const SubPairKey key = {{d.left_shift, d.input1_offset,
+                             d.input1_multiplier, d.input1_shift,
+                             d.input2_offset, d.input2_multiplier,
+                             d.input2_shift, d.output_offset,
+                             d.output_multiplier, d.output_shift,
+                             d.output_activation_min,
+                             d.output_activation_max}};
+    int slot = 0;
+    for (; slot < sub_pair_count; ++slot)
+      if (memcmp(&sub_pair_keys[slot], &key, sizeof(key)) == 0) break;
+    if (slot == sub_pair_count && sub_pair_count < kMaxSubPairLuts) {
+      sub_pair_keys[slot] = key;
+      tflite::ArithmeticParams p = {};
+      p.left_shift = d.left_shift;
+      p.input1_offset = d.input1_offset;
+      p.input1_multiplier = d.input1_multiplier;
+      p.input1_shift = d.input1_shift;
+      p.input2_offset = d.input2_offset;
+      p.input2_multiplier = d.input2_multiplier;
+      p.input2_shift = d.input2_shift;
+      p.output_offset = d.output_offset;
+      p.output_multiplier = d.output_multiplier;
+      p.output_shift = d.output_shift;
+      p.quantized_activation_min = d.output_activation_min;
+      p.quantized_activation_max = d.output_activation_max;
+      auto& f = aaml_ew::AddSubScratch();
+      f.Init(p, true);
+      int8_t* table = sub_pair_luts[sub_pair_count++];
+      for (int a = 0; a < 256; ++a)
+        for (int b = 0; b < 256; ++b)
+          table[(a << 8) | b] = f(static_cast<int8_t>(a), static_cast<int8_t>(b));
+    }
+    if (slot < sub_pair_count) data->pair_lut = sub_pair_luts[slot];
+  }
+  if (out) micro_context->DeallocateTempTfLiteTensor(out);
+  return kTfLiteOk;
 }
 
 void EvalSub(TfLiteContext* context, TfLiteNode* node, TfLiteSubParams* params,
@@ -88,6 +157,21 @@ TfLiteStatus EvalSubQuantized(TfLiteContext* context, TfLiteNode* node,
 
   switch (output->type) {
     case kTfLiteInt8: {
+      const auto* extra = reinterpret_cast<const SubDataWithPairLut*>(data);
+      if (!aaml_ew::Disabled() && !aaml_ew::GetState().pair_lut_disabled &&
+          !aaml_ew::GetState().sub_pair_lut_disabled && extra->pair_lut) {
+        const PairLookup lookup = {extra->pair_lut};
+        if (aaml_ew::Run(tflite::micro::GetTensorShape(input1),
+                         tflite::micro::GetTensorData<int8_t>(input1),
+                         tflite::micro::GetTensorShape(input2),
+                         tflite::micro::GetTensorData<int8_t>(input2),
+                         tflite::micro::GetTensorShape(output),
+                         tflite::micro::GetTensorData<int8_t>(output), lookup)) {
+          ++aaml_ew::Hits()[0];
+          ++aaml_ew::GetState().sub_pair_lut_hits;
+          break;
+        }
+      }
       if (aaml_ew::TryAddSub(op_params, /*sub=*/true,
                              tflite::micro::GetTensorShape(input1),
                              tflite::micro::GetTensorData<int8_t>(input1),
@@ -172,7 +256,7 @@ TfLiteStatus SubEval(TfLiteContext* context, TfLiteNode* node) {
 }
 
 TfLiteRegistration Register_SUB() {
-  return tflite::micro::RegisterOp(SubInit, SubPrepare, SubEval);
+  return tflite::micro::RegisterOp(SubInit, SubPreparePairLut, SubEval);
 }
 
 }  // namespace tflite
