@@ -128,6 +128,7 @@ module NPU (
     reg [31:0] blk_acc_r [0:BLK_M-1];
     // Block + requant mode state.
     reg rq_mode_r;
+    reg weight_burst_open_r;   // last word of row accepted without RLAST
     reg [31:0] rq_mult_r;
     reg [4:0] rq_shift_r;
     reg [31:0] rq_mask_r;            // 2^r - 1
@@ -202,7 +203,13 @@ module NPU (
     wire [12:0] bytes_to_page =
         13'd4096 - {1'b0, next_read_addr[11:0]};
     wire [10:0] words_to_page = bytes_to_page[12:2];
+    // RQ commands require N divisible by four; an even row has a successor.
+    // Two K=512 rows fit in one legal 256-word burst. The 4 KiB cap below
+    // also applies to joined rows and can end the burst inside either row.
+    wire pair_weights = state_r == B_ADDR && rq_mode_r && !row_r[0] &&
+                        word_index_r == 0 && k_r == 16'd512;
     wire [8:0] burst_words =
+        pair_weights ? 9'd256 :
         (words_remaining > 12'd256) ? 9'd256 : words_remaining[8:0];
     wire [8:0] safe_burst_words =
         ({2'b00, burst_words} > words_to_page) ?
@@ -421,6 +428,7 @@ module NPU (
             wb_idx_r <= 0;
             wb_w_done_r <= 0;
             rq_mode_r <= 0;
+            weight_burst_open_r <= 0;
             rq_mult_r <= 0;
             rq_shift_r <= 0;
             rq_mask_r <= 0;
@@ -652,7 +660,11 @@ module NPU (
                         mac_valid_r <= 1'b1;
                         if (M_AXI_RRESP != 2'b00) axi_error_r <= 1'b1;
                         word_index_r <= word_index_r + 12'd1;
-                        if (M_AXI_RLAST) state_r <= B_FLUSH;
+                        if (M_AXI_RLAST || (rq_mode_r && k_r == 16'd512 &&
+                                            word_index_r == 12'd127)) begin
+                            weight_burst_open_r <= !M_AXI_RLAST;
+                            state_r <= B_FLUSH;
+                        end
                     end
                 end
                 B_FLUSH: begin
@@ -666,7 +678,7 @@ module NPU (
                                 row_r <= row_r + 16'd1;
                                 b_row_addr_r <= b_row_addr_r + {16'd0, k_r};
                                 word_index_r <= 0;
-                                state_r <= B_ADDR;
+                                state_r <= weight_burst_open_r ? B_DATA : B_ADDR;
                             end
                         end else if (!mac_valid_r && !product_valid_r &&
                                      !sum_valid_r &&
