@@ -78,6 +78,8 @@ module npu_block_tb;
     reg [8:0] w_beat = 0;
     reg w_done = 0;
     integer b_wait = 0;
+    reg profile_rq_write = 0;
+    integer burst_start, write_cycles = 0, write_words = 0, write_bursts = 0;
 
     always @(posedge clk) begin
         cycle <= cycle + 1;
@@ -121,6 +123,7 @@ module npu_block_tb;
             // AW
             awready_r <= !aw_have && ($random(seed) % 3) != 0;
             if (awvalid && awready_r) begin
+                burst_start = cycle;
                 if (awaddr[1:0] != 0 || awsize != 3'b010 || awburst != 2'b01)
                     $fatal(1, "AW protocol");
                 if ({1'b0, awaddr[11:0]} + ({5'd0, awlen} + 13'd1) * 13'd4 > 13'd4096)
@@ -133,7 +136,8 @@ module npu_block_tb;
                 awready_r <= 0;
             end
             // W (accepted only after AW, as this design sends AW first)
-            wready_r <= aw_have && !w_done && ($random(seed) % 4) != 0;
+            wready_r <= aw_have && !w_done &&
+                        (profile_rq_write || ($random(seed) % 4) != 0);
             if (wvalid && wready_r) begin
                 if (!aw_have) $fatal(1, "W before AW accepted");
                 if (wstrb != 4'hf) $fatal(1, "partial strobe");
@@ -141,6 +145,9 @@ module npu_block_tb;
                     $fatal(1, "WLAST at beat %0d of %0d", w_beat, aw_len);
                 mem[aw_word + w_beat] <= wdata;
                 if (wlast) begin
+                    write_cycles = write_cycles + cycle - burst_start;
+                    write_words = write_words + aw_len;
+                    write_bursts = write_bursts + 1;
                     w_done <= 1;
                     wready_r <= 0;
                     b_wait <= $unsigned($random(seed)) % 6;
@@ -506,6 +513,17 @@ module npu_block_tb;
         for (i = 0; i < MEMW; i = i + 1) mem[i] = $random(seed);
         repeat (5) @(negedge clk);
         rst_n = 1;
+        if ($test$plusargs("rq_write_profile")) begin
+            profile_rq_write = 1;
+            run_rq(16, 512, 512, 512, 32'h200000, 32'h210000, 32'h270000,
+                   32'h280000, 110, 0, 1077444564, 12, -109, -128, 127,
+                   0, "FC write profile");
+            if (errors || write_words != 2048 || write_bursts != 16)
+                $fatal(1, "FC write profile failed");
+            $display("PASS FC writes: words=%0d bursts=%0d AW-to-WLAST cycles=%0d",
+                     write_words, write_bursts, write_cycles);
+            $finish;
+        end
         // Addresses: A rows and B start near 4 KiB edges to force split bursts.
         run_block(16, 8, 512, 512, 32'h00010F00, 32'h00020FF0, 32'h00080000, 110, 0, 0, "fc-like K512");
         run_block(13, 5, 2048, 2048, 32'h00030004, 32'h00040FFC, 32'h00090040, -6, 0, 0, "tail M13 K2048");

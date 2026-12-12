@@ -4,6 +4,8 @@ Updated: 2026-12-11 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 
 ## Status
 
+- Hardware work on `codex/npu-requant-writeback` starts directly from `a0b90b6`. The FC writeback microbenchmark measured 4,096 → 2,064 transfer cycles and 95,745 → 93,737 whole-command cycles. See `reports/npu_requant_writeback.md` for validation and physical results. Compare with the same `main` firmware on both bitstreams.
+
 - **`main` = a3b82bf** (pushed). Board result: 5/5 public PASS. Per sample: 712,827,148 / 709,745,806 / 709,883,296 / 712,725,543 / 708,582,857 cycles. Total **3,553,764,650**, 4.56x fewer than the previous `main` (75b8332, 16.22G).
 - Timing at 75 MHz: WNS +0.136 ns, WHS +0.009 ns, all constraints met. Utilization: LUT 49.5%, BRAM 27.4%, DSP 30.0%.
 - Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.

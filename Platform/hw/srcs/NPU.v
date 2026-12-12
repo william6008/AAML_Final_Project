@@ -273,6 +273,10 @@ module NPU (
     // Requant output banks: one 512 x 32 RAM (2048 INT8) per output row,
     // byte-written by the requant unit, word-read by the write-out.
     wire [3:0] rq_be6 = 4'b0001 << rq_n_r[1:0];
+    // ob_word_r is the next unread word. Prime the bank once per burst,
+    // then replace its registered output only as the AXI beat is accepted.
+    wire ob_fetch = state_r == OB_RD ||
+                    (state_r == OB_W && M_AXI_WREADY && !M_AXI_WLAST);
     genvar go;
     integer ob;
     generate
@@ -283,7 +287,7 @@ module NPU (
                     for (ob = 0; ob < 4; ob = ob + 1)
                         if (rq_be6[ob])
                             obank[rq_n_r[10:2]][8*ob +: 8] <= rq_y6;
-                if (state_r == OB_RD && ob_row_r == go)
+                if (ob_fetch && ob_row_r == go)
                     ob_dout_r[go] <= obank[ob_word_r];
             end
         end
@@ -728,11 +732,14 @@ module NPU (
                     ob_beat_r <= 0;
                     state_r <= OB_RD;
                 end
-                OB_RD: state_r <= OB_W;
-                OB_W: if (M_AXI_WREADY) begin
+                OB_RD: begin
                     ob_word_r <= ob_word_r + 9'd1;
+                    state_r <= OB_W;
+                end
+                OB_W: if (M_AXI_WREADY) begin
+                    if (!M_AXI_WLAST) ob_word_r <= ob_word_r + 9'd1;
                     ob_beat_r <= ob_beat_r + 9'd1;
-                    state_r <= M_AXI_WLAST ? OB_RESP : OB_RD;
+                    if (M_AXI_WLAST) state_r <= OB_RESP;
                 end
                 OB_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
