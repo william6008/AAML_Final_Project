@@ -41,6 +41,8 @@ R17 output burst crosses 4 KiB	({1'b0, ob_burst_a} > ob_words_to_page) ? ob_word
 R18 snapshot while requant busy	word_index_r == word_count_r && !rq_busy;	word_index_r == word_count_r;
 R19 write-out before requant drains	OB_WAIT: if (!rq_busy) begin	OB_WAIT: if (1'b1) begin
 R20 multiply unsigned	rq_p1 <= rq_x0 * $signed(rq_mult_r);	rq_p1 <= $unsigned(rq_x0) * rq_mult_r;
+R21 lose open read burst at row boundary	weight_burst_open_r <= !M_AXI_RLAST;	weight_burst_open_r <= 1'b0;
+R22 snapshot a row one beat early	word_index_r == 12'd127))	word_index_r == 12'd126))
 MUT
 total=$(wc -l < "$MUTS_FILE")
 killed=0
