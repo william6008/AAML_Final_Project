@@ -1,3 +1,5 @@
 # Paired FC weight bursts
 
 Second RTL experiment from the same integration control, 52efbb4. A 512-byte row occupies half of the 256-beat AXI burst limit. For an even-numbered weight row of a supported block-requant command, request two adjacent rows. Requant commands require N divisible by four. At the internal row boundary RREADY drops while the MAC drains and the result is snapshotted. If RLAST has already arrived, ordinary address issue resumes. Otherwise the next row consumes the held read beat. The existing 4 KiB boundary cap can split either row. No writes are needed before accepting resumed read data in this mode.
+
+Fixed-latency (12) FC M16 N512 K512 at seed 1, with offsets relative to a 4 KiB boundary: at 0 the command fell from 79,768 to 76,184 cycles and from 512 to 256 weight bursts. At 52 it fell from 80,920 to 77,336 (576 to 320 bursts). At 4,084 it fell from 80,920 to 78,232 (576 to 384). All three cases consumed exactly 65,536 weight beats and passed the output oracle. Reproduce with the FC profile plus `+fixed_latency +weight_offset=52` (or 0 or 4084).
