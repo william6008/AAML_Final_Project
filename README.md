@@ -59,7 +59,7 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
 ### BATCH_MATMUL on the NPU
-`reference/batch_matmul.h` uses the single-row GEMV command (one vector against N rows). An output row is reused only after a byte-exact comparison of its input vector. The SOFTMAX row reuse works the same way.
+`reference/batch_matmul.h` checks each query vector against row 0 and copies the output on a byte-exact match. For consecutive nonmatching INT8 rows that satisfy the existing NPU block guards (aligned pointers, depth divisible by four, supported sizes and offsets), it sends up to 16 query rows with one block command. The block returns INT32 accumulators; the kernel applies the same TFLM requantization and clamp per output. If a block command fails or the shape is unsupported, it uses the prior single-row GEMV or reference path. This BMM block route is experimental and remains on an isolated branch pending board profiling. The SOFTMAX row reuse is unchanged.
 
 ### INT8 elementwise fast paths (O1)
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.

@@ -62,6 +62,37 @@ inline const int32_t* TryDotRows(const int8_t* vector,
                             matrix_offset, 2);
 }
 
+template <typename T>
+inline bool CanBlockRows(const T*, const T*, int, int, int, int) {
+  return false;
+}
+
+inline bool CanBlockRows(const int8_t* vectors, const int8_t* matrix,
+                         int rows, int depth, int vector_offset,
+                         int matrix_offset) {
+  return !aaml_gemm::control().bmm_block_disabled &&
+         aaml_gemm::BlockSupported(vectors, depth, matrix, rows, depth,
+                                   vector_offset, matrix_offset);
+}
+
+template <typename T>
+inline const int32_t* TryDotRowsBlock(const T*, const T*, int, int, int,
+                                      int, int, bool*) {
+  return nullptr;
+}
+
+inline const int32_t* TryDotRowsBlock(const int8_t* vectors,
+                                      const int8_t* matrix, int block_rows,
+                                      int rows, int depth, int vector_offset,
+                                      int matrix_offset, bool* matrix_prepared) {
+  if (!*matrix_prepared) {
+    aaml_gemm::BlockPrepareMatrix(matrix, rows, depth);
+    *matrix_prepared = true;
+  }
+  return aaml_gemm::DotRowsBlock(vectors, depth, block_rows, matrix, rows,
+                                 depth, vector_offset, matrix_offset, 2);
+}
+
 }  // namespace batch_matmul
 
 template <typename Ta, typename Tb, typename Tout>
@@ -262,6 +293,10 @@ inline void BatchMatMul(const FullyConnectedParams& params,
                          lhs_rows * rhs_cols;
 
         aaml_gemm::InvalidateMatrixCache();
+        bool block_matrix_prepared = false;
+        bool use_block = batch_matmul::CanBlockRows(
+            rhs_ptr2, lhs_ptr2, lhs_rows, accum_depth, input_offset,
+            filter_offset);
         for (int j = 0; j < rhs_cols; ++j) {
           // Identical input rows have identical accumulators and requantized
           // outputs. Check the actual data on every invocation so this also
@@ -272,6 +307,38 @@ inline void BatchMatMul(const FullyConnectedParams& params,
             std::memcpy(out_ptr + j * lhs_rows, out_ptr,
                         lhs_rows * sizeof(T));
             continue;
+          }
+          if (use_block) {
+            int block_rows = 1;
+            while (block_rows < aaml_gemm::kBlockRows &&
+                   j + block_rows < rhs_cols &&
+                   std::memcmp(rhs_ptr2 + (j + block_rows) * accum_depth,
+                               rhs_ptr2, accum_depth * sizeof(T)) != 0) {
+              ++block_rows;
+            }
+            if (block_rows > 1) {
+              const int32_t* block_acc = batch_matmul::TryDotRowsBlock(
+                  rhs_ptr2 + j * accum_depth, lhs_ptr2, block_rows, lhs_rows,
+                  accum_depth, input_offset, filter_offset,
+                  &block_matrix_prepared);
+              if (block_acc) {
+                for (int r = 0; r < block_rows; ++r) {
+                  for (int i = 0; i < lhs_rows; ++i) {
+                    const AccumT total = block_acc[i * aaml_gemm::kBlockRows + r];
+                    int32_t total_scaled = MultiplyByQuantizedMultiplier(
+                        total, output_multiplier, output_shift);
+                    total_scaled += output_offset;
+                    total_scaled = std::max(total_scaled, output_activation_min);
+                    total_scaled = std::min(total_scaled, output_activation_max);
+                    out_ptr[(j + r) * lhs_rows + i] =
+                        static_cast<T>(total_scaled);
+                  }
+                }
+                j += block_rows - 1;
+                continue;
+              }
+              use_block = false;
+            }
           }
           const int32_t* gemm_acc = batch_matmul::TryDotRows(
               rhs_ptr2 + j * accum_depth, lhs_ptr2, lhs_rows, accum_depth,

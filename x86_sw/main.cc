@@ -7,6 +7,7 @@
 #include "platform_config.h"
 #include "proj_menu.h"
 #include "profiler.h"
+#include "gemm.h"
 #include "tensorflow/lite/micro/kernels/aaml_ew.h"
 
 #ifdef TFLM_MODEL_ENABLED
@@ -65,6 +66,8 @@ int main(int argc, char** argv) {
       getenv("AAML_DISABLE_SUB_PAIR_LUT") ? 1u : 0u;
   aaml_ew::GetState().add_column_pair_lut_disabled =
       getenv("AAML_DISABLE_ADD_COLUMN_PAIR_LUT") ? 1u : 0u;
+  aaml_gemm::control().bmm_block_disabled =
+      getenv("AAML_DISABLE_BMM_BLOCK") ? 1u : 0u;
 #ifdef TFLM_MODEL_ENABLED
   if (argc == 2 && strcmp(argv[1], "--inspect") == 0) {
     extern void model_inspect(void);

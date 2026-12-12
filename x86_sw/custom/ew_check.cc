@@ -5,13 +5,15 @@
 //       every int8 ADD/SUB/MUL/SQUARED_DIFFERENCE/MEAN node to FILE, for the
 //       standalone exhaustive checker (tools/ew_exhaustive.cc).
 //   ./build-gemm-emulate/main --ew-ab N
-//       For public samples 0..N-1: Invoke with the fast paths disabled
+//       For the five public samples and then deterministic token reversals:
+//       Invoke with the fast paths disabled
 //       (TFLM reference kernels) and enabled, and compare the output bytes of
 //       every node. Prints mismatching nodes and a final PASS/FAIL line.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 
 #include "gemm.h"
 #include "model_data.h"
@@ -170,8 +172,21 @@ bool run_once(int sample, bool disable_fast, float* out2) {
   tflite::MicroInterpreter interpreter(model, resolver, ew_arena,
                                        sizeof(ew_arena));
   if (interpreter.AllocateTensors() != kTfLiteOk) return false;
-  model_io_prepare_input(interpreter.input(0), sample);
-  model_io_prepare_input(interpreter.input(1), sample);
+  const size_t public_count = model_io_sample_count();
+  for (int input_index = 0; input_index < 2; ++input_index) {
+    TfLiteTensor* input = interpreter.input(input_index);
+    model_io_prepare_input(input, sample % public_count);
+    if (static_cast<size_t>(sample) >= public_count &&
+        input->type == kTfLiteInt32 && input->bytes == 125 * sizeof(int32_t)) {
+      bool is_mask = true;
+      for (int i = 0; i < 125; ++i)
+        if (input->data.i32[i] != 0 && input->data.i32[i] != 1) is_mask = false;
+      if (!is_mask) {
+        for (int i = 0; i < 62; ++i)
+          std::swap(input->data.i32[i], input->data.i32[124 - i]);
+      }
+    }
+  }
   aaml_ew::Disabled() = disable_fast;
   // The reference run also turns off every GEMM path (DotRows and the FC
   // block mode), so with GEMM_EMULATE=1 the A/B covers FC/BMM as well.
@@ -222,6 +237,7 @@ int ew_ab(int samples) {
     aaml_ew::GetState().sub_pair_lut_hits = 0;
     aaml_gemm::control().block_calls = 0;
     aaml_gemm::control().requant_calls = 0;
+    aaml_gemm::control().bmm_block_calls = 0;
     const bool ok_fast = run_once(s, /*disable_fast=*/false, fast_out);
     const uint32_t* h = aaml_ew::Hits();
     printf("sample %d fast-path hits: add/sub %u (of which LUT counted below), mul %u, sqdiff %u, mean %u, single-value LUT %u\n",
@@ -237,6 +253,8 @@ int ew_ab(int samples) {
     printf("sample %d FC block commands: %u (CPU requant), %u (NPU requant)\n",
            s, aaml_gemm::control().block_calls,
            aaml_gemm::control().requant_calls);
+    printf("sample %d BMM block commands: %u\n", s,
+           aaml_gemm::control().bmm_block_calls);
     g_cur = nullptr;
     if (!ok_ref || !ok_fast) {
       printf("sample %d: invoke failed (ref %d fast %d)\n", s, ok_ref, ok_fast);

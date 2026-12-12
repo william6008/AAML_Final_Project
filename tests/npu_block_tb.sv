@@ -432,7 +432,7 @@ module npu_block_tb;
     task run_single(input integer N, input integer K, input integer abase,
                     input integer bbase, input integer cbase, input integer aoff,
                     input integer boff, input [255:0] name);
-        integer n, k, acc;
+        integer n, k, acc, ncyc, start;
         reg [31:0] res;
         begin
             for (k = 0; k < K; k = k + 1) put_byte(abase + k, rbyte(0));
@@ -449,7 +449,9 @@ module npu_block_tb;
             command(3, 0, abase, bbase, res);
             command(3, 1, cbase, (N << 16) | K, res);
             command(3, 2, aoff, boff, res);
+            start = cycle;
             command(3, 3, 0, 0, res);
+            ncyc = cycle - start;
             if (res !== 0) begin
                 $display("FAIL %0s: status %0d", name, res);
                 errors = errors + 1;
@@ -462,7 +464,8 @@ module npu_block_tb;
                     errors = errors + 1;
                 end
             checks = checks + N;
-            if (!$test$plusargs("quiet")) $display("case %0s single N=%0d K=%0d", name, N, K);
+            if (!$test$plusargs("quiet"))
+                $display("case %0s single N=%0d K=%0d cycles=%0d", name, N, K, ncyc);
         end
     endtask
 
@@ -508,6 +511,8 @@ module npu_block_tb;
         rst_n = 1;
         // Addresses: A rows and B start near 4 KiB edges to force split bursts.
         run_block(16, 8, 512, 512, 32'h00010F00, 32'h00020FF0, 32'h00080000, 110, 0, 0, "fc-like K512");
+        run_single(125, 64, 32'h00050000, 32'h00060000, 32'h000A8000, 3, -11, "BMM-like single");
+        run_block(16, 125, 64, 64, 32'h00051000, 32'h00061000, 32'h000B0000, 3, -11, 0, "BMM-like block16");
         run_block(13, 5, 2048, 2048, 32'h00030004, 32'h00040FFC, 32'h00090040, -6, 0, 0, "tail M13 K2048");
         run_block(1, 7, 64, 64, 32'h00011000, 32'h00012000, 32'h000A0000, 128, -3, 1, "M1 extremes off+128");
         run_block(16, 3, 4, 8, 32'h00013000, 32'h00014000, 32'h000A1000, -128, 127, 1, "K4 stride8");
