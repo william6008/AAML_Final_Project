@@ -52,6 +52,21 @@ bool SameShape(const TfLiteTensor* a, const TfLiteTensor* b) {
     if (a->dims->data[i] != b->dims->data[i]) return false;
   return true;
 }
+bool FullOrColumnShape(const TfLiteTensor* in, const TfLiteTensor* out) {
+  if (SameShape(in, out)) return true;
+  if (in->dims->size != out->dims->size || in->dims->size < 1) return false;
+  const int last = in->dims->size - 1;
+  if (in->dims->data[last] != out->dims->data[last]) return false;
+  for (int i = 0; i < last; ++i)
+    if (in->dims->data[i] != 1) return false;
+  return true;
+}
+struct PairLookup {
+  const int8_t* table;
+  inline int8_t operator()(int8_t x, int8_t y) const {
+    return table[(uint16_t(uint8_t(x)) << 8) | uint8_t(y)];
+  }
+};
 }  // namespace
 
 void EvalAdd(TfLiteContext* context, TfLiteNode* node, TfLiteAddParams* params,
@@ -107,18 +122,18 @@ TfLiteStatus EvalAddQuantized(TfLiteContext* context, TfLiteNode* node,
       const auto s2 = tflite::micro::GetTensorShape(input2);
       const auto so = tflite::micro::GetTensorShape(output);
       if (!aaml_ew::Disabled() && !aaml_ew::GetState().pair_lut_disabled &&
-          extra->pair_lut &&
-          aaml_ew::Classify(s1, so) == aaml_ew::kFull &&
-          aaml_ew::Classify(s2, so) == aaml_ew::kFull) {
-        const int8_t* x = tflite::micro::GetTensorData<int8_t>(input1);
-        const int8_t* y = tflite::micro::GetTensorData<int8_t>(input2);
-        int8_t* out = tflite::micro::GetTensorData<int8_t>(output);
-        for (int i = 0; i < so.FlatSize(); ++i)
-          out[i] = extra->pair_lut[(uint16_t(uint8_t(x[i])) << 8) |
-                                    uint8_t(y[i])];
-        ++aaml_ew::Hits()[0];
-        ++aaml_ew::GetState().pair_lut_hits;
-        break;
+          (!need_broadcast ||
+           !aaml_ew::GetState().add_column_pair_lut_disabled) &&
+          extra->pair_lut) {
+        const PairLookup lookup = {extra->pair_lut};
+        if (aaml_ew::Run(s1, tflite::micro::GetTensorData<int8_t>(input1),
+                         s2, tflite::micro::GetTensorData<int8_t>(input2),
+                         so, tflite::micro::GetTensorData<int8_t>(output),
+                         lookup)) {
+          ++aaml_ew::Hits()[0];
+          ++aaml_ew::GetState().pair_lut_hits;
+          break;
+        }
       }
       if (aaml_ew::TryAddSub(op_params, /*sub=*/false,
                              tflite::micro::GetTensorShape(input1),
@@ -193,7 +208,8 @@ TfLiteStatus AddPreparePairLut(TfLiteContext* context, TfLiteNode* node) {
   TfLiteTensor* y = micro_context->AllocateTempInputTensor(node, kAddInputTensor2);
   TfLiteTensor* out = micro_context->AllocateTempOutputTensor(node, kAddOutputTensor);
   if (x && y && out && x->type == kTfLiteInt8 && y->type == kTfLiteInt8 &&
-      out->type == kTfLiteInt8 && SameShape(x, out) && SameShape(y, out) &&
+      out->type == kTfLiteInt8 && FullOrColumnShape(x, out) &&
+      FullOrColumnShape(y, out) &&
       out->bytes >= 1024 && data->op.output_shift <= 0) {
     tflite::ArithmeticParams p;
     p.left_shift = data->op.left_shift;

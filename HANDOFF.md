@@ -15,6 +15,8 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 
 - **Newest isolated experiment:** `codex/mul-broadcast-pair-lut` builds on SUB and extends the MUL pair table to last-axis row broadcast. MUL table hits rise from 17 to 34 per sample; five-sample x86 A/B compares 1,545 node outputs with zero differences. Capacity is 48 MUL tables (3 MiB), combined four types 8.5 MiB. Course GCC 10 firmware links, with BSS ending at 0x639fe4a8. Warmed x86 timing did not show a reliable improvement; the board profile must decide whether to merge. See `reports/mul_broadcast_pair_lut_experiment.md`.
 
+- **Newest isolated experiment:** `codex/add-col-pair-lut` builds on MUL row broadcast and extends the ADD table to attention-mask column broadcast. ADD table hits rise from 26 to 34 per sample; five-sample x86 A/B compares 1,545 node outputs with zero differences. The existing 40-table cap and 8.5 MiB combined BSS are unchanged. Course GCC 10 firmware links. Warmed x86 timing does not show a reliable improvement; the board profile must decide whether to merge. See `reports/add_column_pair_lut_experiment.md`.
+
 ## What is on `main`
 
 | Step | Commit | Board, 5 samples | What it does | Evidence |
@@ -35,7 +37,7 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 ## Candidate next steps (ranked by expected gain)
 
 1. **Elementwise, about 0.48G per sample.** The arithmetic path runs at 56-69 cycles per element and the LUT path at about 16.
-   - The five isolated pair-table branches implement 2D LUTs for ADD, MUL, SQUARED_DIFFERENCE and SUB, including MUL row broadcast. Measure their FPGA benefit before merging; other ideas are tighter loops or fusing elementwise chains such as LayerNorm.
+   - The six isolated pair-table branches implement 2D LUTs for ADD, MUL, SQUARED_DIFFERENCE and SUB, including ADD column broadcast and MUL row broadcast. Measure their FPGA benefit before merging; other ideas are tighter loops or fusing elementwise chains such as LayerNorm.
    - Every change must stay exact for any input. Verify with `x86_sw/tools/run_ew_verify.sh` and `--ew-ab 5`.
 2. **BATCH_MATMUL** still uses the single-row GEMV path. Measure its share first.
    - William's `codex/npu-burst-results` (also merged into `codex/gemm-workspace`, not on `main`) buffers single-row results into AXI bursts. It is RTL-only: idealized -0.6% at N=512.
