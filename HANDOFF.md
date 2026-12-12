@@ -11,11 +11,13 @@ The course requirements, history review and open grading checks are in [the spec
 | Purpose | Branches (names after `codex/` use that prefix) |
 |---|---|
 | Board reference | `main` at `a0b90b6` |
-| Current software integration | `codex/inference-workspace`, starting at `bmm-block` (`a8ff8ad`), then `softmax-max-ties` |
+| Combined experimental integration | `codex/inference-workspace` includes the cumulative software candidate and the timing-closed FC writeback RTL |
+| Software-only control | `codex/softmax-max-ties` at `5d167c4` |
 | Independent RTL candidate from main | `codex/npu-requant-writeback` for FC block output streaming |
 | Incremental software baselines, oldest first | `add-pair-lut` → `mul-pair-lut` → `sqdiff-pair-lut` → `sub-pair-lut` → `mul-broadcast-pair-lut` → `add-col-pair-lut` → `bmm-block` |
 | Already integrated into main | `gemm-kernel`, `attention-constant-prune`, `attention-row-reuse`, `softmax-row-reuse`, `fc-row-reuse`, `cls-only-ffn`, `cls-tail-row-limit`, `ignore-generated-artifacts` (local branch) |
 | Earlier RTL and workspace | `gemm-workspace`, `npu-burst-results`, `npu-write-stream` |
+| Zero additional writeback gain in the measured case | `npu-write-prime` at `1453224`, kept separate |
 | Rejected row-reuse experiments | `bmm-adjacent-reuse`, `fc-nonadjacent-reuse` |
 
 Compare each candidate with its immediate parent to isolate its contribution. For the RTL branch, use the same firmware on both bitstreams.
@@ -24,7 +26,8 @@ Compare each candidate with its immediate parent to isolate its contribution. Fo
 - Timing at 75 MHz: WNS +0.136 ns, WHS +0.009 ns, all constraints met. Utilization: LUT 49.5%, BRAM 27.4%, DSP 30.0%.
 - Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.
 - **Not yet done:** a fresh-clone `make prog && make run` on the board from `main`. Everything so far ran from a working tree.
-Latest cumulative software candidate: `codex/inference-workspace`. GCC 10 linked the firmware. SOFTMAX passed 5,472 directed comparisons and the ten-input model comparison. FPGA latency for this software stack is pending.
+
+The experimental workspace runs the firmware of `5d167c4` on the RTL of `4849695`. GCC 10 linked the firmware. SOFTMAX passed 5,472 directed comparisons and the ten-input model comparison. Vivado routed the full SoC at 75 MHz with setup/hold slack +0.075/+0.010 ns. FC writeback took 2,064 cycles for 2,048 words, down from 4,096. The following address-priming probe saved zero cycles on the same case. Board timing and accuracy on the combined candidate are pending. See [RTL results](reports/npu_requant_writeback.md).
 
 | Step | Observed effect | Experiment |
 |---|---|---|
