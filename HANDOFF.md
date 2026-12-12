@@ -6,6 +6,8 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 
 ### Which branch to check out
 
+The course requirements, history review and open grading checks are in [the spec audit](reports/spec_history_2026-12-12.md).
+
 | Purpose | Branches (names after `codex/` use that prefix) |
 |---|---|
 | Board reference | `main` at `a0b90b6` |
