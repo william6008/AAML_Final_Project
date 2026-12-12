@@ -57,6 +57,8 @@ int main(int argc, char** argv) {
       getenv("AAML_DISABLE_PAIR_LUT") ? 1u : 0u;
   aaml_ew::GetState().mul_pair_lut_disabled =
       getenv("AAML_DISABLE_MUL_PAIR_LUT") ? 1u : 0u;
+  aaml_ew::GetState().sqdiff_pair_lut_disabled =
+      getenv("AAML_DISABLE_SQDIFF_PAIR_LUT") ? 1u : 0u;
 #ifdef TFLM_MODEL_ENABLED
   if (argc == 2 && strcmp(argv[1], "--inspect") == 0) {
     extern void model_inspect(void);

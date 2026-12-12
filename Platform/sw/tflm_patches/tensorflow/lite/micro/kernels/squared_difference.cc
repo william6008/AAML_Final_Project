@@ -21,6 +21,7 @@ limitations under the License.
 #include "tensorflow/lite/micro/micro_context.h"
 #include "tensorflow/lite/micro/micro_log.h"
 #include "tensorflow/lite/micro/kernels/aaml_ew.h"
+#include <string.h>
 
 namespace tflite {
 namespace {
@@ -31,6 +32,19 @@ constexpr int kOutputTensor = 0;
 struct OpData {
   bool requires_broadcast;
   ArithmeticParams arithmetic_params;
+  const int8_t* pair_lut;
+};
+
+constexpr int kMaxSqDiffPairLuts = 24;
+int8_t sqdiff_pair_luts[kMaxSqDiffPairLuts][65536];
+struct SqDiffPairKey { int32_t v[12]; };
+SqDiffPairKey sqdiff_pair_keys[kMaxSqDiffPairLuts];
+int sqdiff_pair_count;
+struct PairLookup {
+  const int8_t* table;
+  inline int8_t operator()(int8_t x, int8_t y) const {
+    return table[(uint16_t(uint8_t(x)) << 8) | uint8_t(y)];
+  }
 };
 
 template <typename T>
@@ -42,7 +56,10 @@ T SquaredDifference(T input1, T input2) {
 void* SquaredDifferenceInit(TfLiteContext* context, const char* buffer,
                             size_t length) {
   TFLITE_DCHECK(context->AllocatePersistentBuffer != nullptr);
-  return context->AllocatePersistentBuffer(context, sizeof(OpData));
+  auto* data = static_cast<OpData*>(
+      context->AllocatePersistentBuffer(context, sizeof(OpData)));
+  if (data) data->pair_lut = nullptr;
+  return data;
 }
 
 TfLiteStatus SquaredDifferencePrepare(TfLiteContext* context,
@@ -129,6 +146,31 @@ TfLiteStatus SquaredDifferencePrepare(TfLiteContext* context,
 
   data->requires_broadcast = !HaveSameShapes(input1, input2);
 
+  if (output->type == kTfLiteInt8 && output->bytes >= 1024 &&
+      data->arithmetic_params.output_shift <= 0) {
+    const ArithmeticParams& p = data->arithmetic_params;
+    const SqDiffPairKey key = {{p.left_shift, p.input1_offset,
+                                p.input1_multiplier, p.input1_shift,
+                                p.input2_offset, p.input2_multiplier,
+                                p.input2_shift, p.output_offset,
+                                p.output_multiplier, p.output_shift,
+                                p.quantized_activation_min,
+                                p.quantized_activation_max}};
+    int slot = 0;
+    for (; slot < sqdiff_pair_count; ++slot)
+      if (memcmp(&sqdiff_pair_keys[slot], &key, sizeof(key)) == 0) break;
+    if (slot == sqdiff_pair_count && sqdiff_pair_count < kMaxSqDiffPairLuts) {
+      sqdiff_pair_keys[slot] = key;
+      auto& f = aaml_ew::SqDiffScratch();
+      f.Init(p);
+      int8_t* table = sqdiff_pair_luts[sqdiff_pair_count++];
+      for (int a = 0; a < 256; ++a)
+        for (int b = 0; b < 256; ++b)
+          table[(a << 8) | b] = f(static_cast<int8_t>(a), static_cast<int8_t>(b));
+    }
+    if (slot < sqdiff_pair_count) data->pair_lut = sqdiff_pair_luts[slot];
+  }
+
   micro_context->DeallocateTempTfLiteTensor(input1);
   micro_context->DeallocateTempTfLiteTensor(input2);
   micro_context->DeallocateTempTfLiteTensor(output);
@@ -168,6 +210,21 @@ void EvalQuantizedSquaredDifference(TfLiteContext* context, TfLiteNode* node,
                                     const TfLiteEvalTensor* input2,
                                     TfLiteEvalTensor* output) {
   const auto* op_data = static_cast<const OpData*>(node->user_data);
+  if (std::is_same<T, int8_t>::value && !aaml_ew::Disabled() &&
+      !aaml_ew::GetState().pair_lut_disabled &&
+      !aaml_ew::GetState().sqdiff_pair_lut_disabled && op_data->pair_lut) {
+    const PairLookup lookup = {op_data->pair_lut};
+    if (aaml_ew::Run(tflite::micro::GetTensorShape(input1),
+                     tflite::micro::GetTensorData<int8_t>(input1),
+                     tflite::micro::GetTensorShape(input2),
+                     tflite::micro::GetTensorData<int8_t>(input2),
+                     tflite::micro::GetTensorShape(output),
+                     tflite::micro::GetTensorData<int8_t>(output), lookup)) {
+      ++aaml_ew::Hits()[2];
+      ++aaml_ew::GetState().sqdiff_pair_lut_hits;
+      return;
+    }
+  }
   if (std::is_same<T, int8_t>::value &&
       aaml_ew::TrySqDiff(op_data->arithmetic_params,
                          tflite::micro::GetTensorShape(input1),

@@ -35,7 +35,7 @@ These steps run once in `AllocateTensors()` / `Prepare` (patched `MicroGraph`, u
 1. **Constant INT8 MUL proof.** For each scalar INT8 MUL, all 256 possible input values are evaluated with the prepared quantization parameters. If every value gives the same output, Invoke fills the output with that constant. Six of eight attention scale paths are constant in this model.
 2. **Liveness pruning.** A reverse tensor-liveness pass then skips only unused, side-effect-free FULLY_CONNECTED, BATCH_MATMUL, RESHAPE and TRANSPOSE nodes.
 3. **[CLS] tail.** Prepare checks the exact final graph signature (slice of row 0, residual, LayerNorm, FFN). Only if it matches does the tail run on row 0 alone; shapes are restored before the next Invoke. If the slice selected another row, the optimization would stay off.
-4. **Two-input INT8 ADD/MUL tables (experimental).** For matching full input/output shapes and at least 1,024 output bytes, Prepare enumerates all 65,536 input pairs using the existing exact quantized element function. ADD requires non-positive output shift. Tables are reused only when all twelve ADD or seven MUL arithmetic and clamp parameters match. Up to 40 ADD and 32 MUL tables occupy 4.5 MiB of static BSS outside the tensor arena; further nodes use the existing path.
+4. **Two-input INT8 ADD/MUL/SQUARED_DIFFERENCE tables (experimental).** Prepare enumerates all 65,536 input pairs using the existing exact quantized element function for eligible nodes with at least 1,024 output bytes. ADD and MUL require matching full input/output shapes; SQUARED_DIFFERENCE also supports the existing row broadcast pattern. ADD and SQUARED_DIFFERENCE require non-positive output shift. Tables are reused only when all twelve ADD/SQUARED_DIFFERENCE or seven MUL arithmetic and clamp parameters match. Up to 40 ADD, 32 MUL and 24 SQUARED_DIFFERENCE tables occupy 6 MiB of static BSS outside the tensor arena; further nodes use the existing path.
 
 If a proof does not hold, the original kernels run. No weights are rewritten or reordered, and the `.tflite` file is the original. O1/O2 still need no Prepare-time preprocessing; the experimental ADD tables above do.
 
@@ -65,7 +65,7 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
 
 - **ADD / SUB / SQUARED_DIFFERENCE.** The per-operand rescale `R(x)` is a 256-entry table built from that call's own parameters (`R1[x] +- R2[y]`), then the output rescale and clamp. The results are the same integers as the reference.
-- **Two-input ADD/MUL tables (experimental).** When both inputs exactly match the output shape, Invoke can index a Prepare-time 256×256 table with the two INT8 bytes. A shape or parameter mismatch uses the existing exact path.
+- **Two-input ADD/MUL/SQUARED_DIFFERENCE tables (experimental).** Invoke can index a Prepare-time 256×256 table with the two INT8 bytes. SQUARED_DIFFERENCE retains its supported row broadcast layout. A shape or parameter mismatch uses the existing exact path.
 - **MUL.** The reference formula, specialised for the broadcast pattern.
 - **One single-valued operand.** The whole op becomes a 256-entry output table.
 - **MEAN over the last axis.** An exact integer sum, then the reference float finalization.
