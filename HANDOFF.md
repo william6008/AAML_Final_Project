@@ -4,6 +4,20 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 
 ## Status
 
+### Which branch to check out
+
+| Purpose | Branches (names after `codex/` use that prefix) |
+|---|---|
+| Board reference | `main` at `a0b90b6` |
+| Current software integration | `codex/inference-workspace`, starting at `bmm-block` (`a8ff8ad`), then `softmax-max-ties` |
+| Independent RTL candidate from main | `codex/npu-requant-writeback` for FC block output streaming |
+| Incremental software baselines, oldest first | `add-pair-lut` → `mul-pair-lut` → `sqdiff-pair-lut` → `sub-pair-lut` → `mul-broadcast-pair-lut` → `add-col-pair-lut` → `bmm-block` |
+| Already integrated into main | `gemm-kernel`, `attention-constant-prune`, `attention-row-reuse`, `softmax-row-reuse`, `fc-row-reuse`, `cls-only-ffn`, `cls-tail-row-limit`, `ignore-generated-artifacts` (local branch) |
+| Earlier RTL and workspace | `gemm-workspace`, `npu-burst-results`, `npu-write-stream` |
+| Rejected row-reuse experiments | `bmm-adjacent-reuse`, `fc-nonadjacent-reuse` |
+
+Compare each candidate with its immediate parent to isolate its contribution. For the RTL branch, use the same firmware on both bitstreams.
+
 - **`main` = a0b90b6** (pushed; latest change was documentation). Board result from a3b82bf: 5/5 public PASS. Per sample: 712,827,148 / 709,745,806 / 709,883,296 / 712,725,543 / 708,582,857 cycles. Total **3,553,764,650**, 4.56x fewer than the previous `main` (75b8332, 16.22G).
 - Timing at 75 MHz: WNS +0.136 ns, WHS +0.009 ns, all constraints met. Utilization: LUT 49.5%, BRAM 27.4%, DSP 30.0%.
 - Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.
@@ -18,7 +32,7 @@ Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 - **Newest isolated experiment:** `codex/add-col-pair-lut` builds on MUL row broadcast and extends the ADD table to attention-mask column broadcast. ADD table hits rise from 26 to 34 per sample; five-sample x86 A/B compares 1,545 node outputs with zero differences. The existing 40-table cap and 8.5 MiB combined BSS are unchanged. Course GCC 10 firmware links. Warmed x86 timing does not show a reliable improvement; the board profile must decide whether to merge. See `reports/add_column_pair_lut_experiment.md`.
 - **Pair-table-only candidate:** `codex/add-col-pair-lut` at `db6c80e` contains all six experimental commits above. On the board, compare it with `main` using the unchanged `make prog && make run` and menu `t` (five public samples), then `l` → `o` for per-node cycles. Record total `mcycle` and ADD/MUL/SQUARED_DIFFERENCE/SUB cycles for both images. Only merge after the candidate passes 5/5 and the measured benefit justifies its 8.5 MiB table BSS and Prepare work.
 - **BMM block experiment:** `codex/bmm-block` builds on the cumulative pair-table branch and dispatches consecutive nonduplicate INT8 query rows to the existing 16-row NPU command. Five public x86 samples: BMM commands 11,750 → 2,390, with 128 block commands per sample. Ten-input A/B (five public and five deterministic token reversals): 3,090 node outputs equal. A 72-case mixed-row host test and model-size RTL testbench at three AXI latencies pass; course GCC 10 firmware links. Host emulation TSC regresses, while RTL command timings suggest about 9M cycles per sample of possible NPU savings before CPU costs. No board run or merge into `main`. See `reports/bmm_block_experiment_2026-12-12.md`.
-- **Current cumulative candidate:** `codex/bmm-block` contains the six table experiments plus BMM block dispatch. Compare it on the board against both `main` and the pair-table-only `codex/add-col-pair-lut`; record total `mcycle` and per-op ADD/MUL/SQUARED_DIFFERENCE/SUB/BATCH_MATMUL cycles before merging any part.
+- **BMM comparison point:** `codex/bmm-block` contains the six table experiments plus BMM block dispatch. Compare it with `codex/add-col-pair-lut` to isolate BMM. The next cumulative software revision adds SOFTMAX tie counting. See `reports/softmax_max_ties.md` for host timings and verification.
 
 ## What is on `main`
 

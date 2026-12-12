@@ -25,6 +25,9 @@ limitations under the License.
 #include "tensorflow/lite/kernels/internal/quantization_util.h"
 #include "tensorflow/lite/kernels/internal/types.h"
 #include "tensorflow/lite/kernels/op_macros.h"
+#ifdef AAML_GEMM_EMULATE
+#include "tensorflow/lite/micro/kernels/aaml_ew.h"
+#endif
 
 namespace tflite {
 namespace reference_ops {
@@ -106,6 +109,28 @@ inline void Softmax(const SoftmaxParams& params,
       max_in_row = std::max(max_in_row, input_data[i * depth + c]);
     }
 
+    // With a zero cutoff only maxima survive. Each contributes the same
+    // rescaled exp(0), so the reference sum depends only on the tie count.
+    if (diff_min == 0 && sizeof(InputT) == 1 && sizeof(OutputT) == 1 &&
+        depth > 0 && depth <= 256
+#ifdef AAML_GEMM_EMULATE
+        && !aaml_ew::Disabled()
+#endif
+    ) {
+      const InputT* row = input_data + i * depth;
+      const int ties = std::count(row, row + depth, max_in_row);
+      const FixedPoint0 one = FixedPoint0::One();
+      const int32_t sum = ties * gemmlowp::Rescale<kAccumulationIntegerBits>(one).raw();
+      int bits;
+      const auto scale = FixedPoint0::FromRaw(
+          GetReciprocal(sum, kAccumulationIntegerBits, &bits));
+      const int lo = std::numeric_limits<OutputT>::min();
+      const int peak = std::min<int>(std::numeric_limits<OutputT>::max(),
+          lo + gemmlowp::RoundingDivideByPOT((scale * one).raw(), bits + 23));
+      for (int c = 0; c < depth; ++c)
+        output_data[i * depth + c] = static_cast<OutputT>(row[c] == max_in_row ? peak : lo);
+      continue;
+    }
     FixedPointAccum sum_of_exps = FixedPointAccum::Zero();
     for (int c = 0; c < depth; ++c) {
       int32_t input_diff =

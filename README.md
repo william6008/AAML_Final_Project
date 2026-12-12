@@ -73,6 +73,7 @@ The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`,
 - **Verification.** Every model node, all 65,536 input pairs, plus random parameter sets (`x86_sw/tools/run_ew_verify.sh`).
 
 ### Removed or limited work
+- For byte-quantized SOFTMAX with a zero difference cutoff and depth 1–256, Invoke counts ties for the maximum. Only those entries contribute exp(0), so the integer sum and rounded probabilities follow directly from the tie count. See `reports/softmax_max_ties.md`.
 - Constant MUL outputs, dead FC/BMM nodes, and the [CLS] tail, from the Prepare-time proofs above.
 - Not done: skipping padded tokens. In this quantized model the attention mask has no effect (`SUB(1 - mask)` collapses to a constant), so padded rows do affect the result. Skipping them would not be exact.
 
