@@ -59,6 +59,23 @@ inline Control& control() {
 // next Invoke. The kernel calls this once for each new matrix batch.
 inline void InvalidateMatrixCache() { matrix_cache().valid = false; }
 
+#if defined(__riscv) && !defined(AAML_GEMM_EMULATE)
+extern "C" {
+extern const uint8_t _srodata[], _erodata[];
+}
+
+// The bootloader receives the linked image in DDR via JTAG. CPU stores
+// never dirty .rodata. Require complete cache lines inside that section.
+inline void CleanMatrixOrBias(const void* data, size_t bytes) {
+  const uintptr_t first = reinterpret_cast<uintptr_t>(data) & ~uintptr_t(31);
+  const uintptr_t last = (reinterpret_cast<uintptr_t>(data) + bytes + 31u) &
+                         ~uintptr_t(31);
+  if (first >= reinterpret_cast<uintptr_t>(_srodata) &&
+      last <= reinterpret_cast<uintptr_t>(_erodata)) return;
+  for (uintptr_t p = first; p < last; p += 32) cbo_clean((const void*)p);
+}
+#endif
+
 // Compute one GEMM output row against a row-major INT8 matrix. A is one
 // depth-element vector and B has rows rows, each with depth elements.
 // Returned INT32 accumulators exclude bias and requantization.
@@ -139,12 +156,7 @@ inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
     cbo_clean((const void*)p);
 
   if (!reuse_matrix) {
-    const uintptr_t b_first = (uintptr_t)matrix & ~(uintptr_t)31;
-    const uintptr_t b_last =
-        ((uintptr_t)matrix + (size_t)rows * padded_depth + 31u) &
-        ~(uintptr_t)31;
-    for (uintptr_t p = b_first; p < b_last; p += 32)
-      cbo_clean((const void*)p);
+    CleanMatrixOrBias(matrix, (size_t)rows * padded_depth);
   }
 
   const uintptr_t c_first = (uintptr_t)result;
@@ -231,10 +243,7 @@ inline bool BlockSupported(const int8_t* a, int a_stride, const int8_t* b,
 // Write back any CPU-cached lines of the weight matrix once per FC call.
 inline void BlockPrepareMatrix(const int8_t* b, int cols, int depth) {
 #if defined(__riscv) && !defined(AAML_GEMM_EMULATE)
-  const uintptr_t first = (uintptr_t)b & ~(uintptr_t)31;
-  const uintptr_t last =
-      ((uintptr_t)b + (size_t)cols * depth + 31u) & ~(uintptr_t)31;
-  for (uintptr_t p = first; p < last; p += 32) cbo_clean((const void*)p);
+  CleanMatrixOrBias(b, (size_t)cols * depth);
   __asm__ volatile("fence rw,rw" ::: "memory");
 #else
   (void)b; (void)cols; (void)depth;
@@ -431,10 +440,7 @@ inline bool DotRowsBlockRequant(const int8_t* a, int a_stride, int m,
 // Write back CPU-cached lines of the bias once per FC call.
 inline void BlockPrepareBias(const int32_t* bias, int cols) {
 #if defined(__riscv) && !defined(AAML_GEMM_EMULATE)
-  const uintptr_t first = (uintptr_t)bias & ~(uintptr_t)31;
-  const uintptr_t last =
-      ((uintptr_t)bias + (size_t)cols * 4 + 31u) & ~(uintptr_t)31;
-  for (uintptr_t p = first; p < last; p += 32) cbo_clean((const void*)p);
+  CleanMatrixOrBias(bias, (size_t)cols * sizeof(*bias));
   __asm__ volatile("fence rw,rw" ::: "memory");
 #else
   (void)bias; (void)cols;
