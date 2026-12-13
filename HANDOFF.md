@@ -6,7 +6,7 @@ Updated: 2026-12-13 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last co
 
 ### Which branch to check out
 
-Use `codex/inference-workspace` for the consolidated development build. It contains the history of all 29 local `codex/*` heads, including the 28 remote ones. Use `main` at `a0b90b6` for the board reference. The source heads remain available for individual baselines. See the [branch inventory and authorship](reports/remote_branches_2026-12-13.md) and the [spec audit](reports/spec_history_2026-12-12.md).
+Use `codex/inference-workspace` for the consolidated development build. It contains the history of all 29 local `codex/*` heads. The remote publishes this branch and `main`, which is the board reference at `a0b90b6`. Use the snapshot commit IDs for individual baselines. See the [branch inventory and authorship](reports/remote_branches_2026-12-13.md) and the [spec audit](reports/spec_history_2026-12-12.md).
 
 The current implementation takes packed MEAN, GEMM cache maintenance for linked constants, and paired FC read bursts with read-ahead. The original contributions stay attributable to their feature commits. The earlier single-row writeback and rejected priming and row-reuse experiments are recorded in their commit history and reports. Compare with each feature's immediate parent to isolate its effect.
 

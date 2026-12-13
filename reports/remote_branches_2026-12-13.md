@@ -1,6 +1,6 @@
 # 遠端分支與工作分工
 
-2026-12-13（台北時間）。`origin` 共 29 條分支，遠端預設分支的別名 `origin/HEAD` 不另計。`main` 為 `a0b90b6`。表格記錄整合前的 Git 祖先關係。整合後，所有來源分支的 tip 都是 `codex/inference-workspace` 的祖先。實驗分支沿用較早的基底時，表格描述的是該分支的新增工作。
+2026-12-13（台北時間）。清理前 `origin` 共 29 條分支，遠端預設分支的別名 `origin/HEAD` 不另計。`main` 為 `a0b90b6`。表格保留清理前的分支與 commit 快照。27 條來源分支都已收進 `codex/inference-workspace`，其遠端分支已移除。遠端目前保留 `main` 和 `codex/inference-workspace`。組員的實作 commit 在 `main` 的歷史中。實驗分支沿用較早的基底時，表格描述的是該分支的新增工作。
 
 ## 提交紀錄中的分工
 
@@ -10,9 +10,9 @@
 | `SyncMeow` | `02597e3` 移植 CPU frontend、pipeline/cache 並調至 75 MHz。`82a169f` 恢復課堂 GCC 10 並驗板。`3a0e148` 做 INT8 elementwise 快路徑與板上 per-op profiler。`c5b5b1f` 做 16-row FC NPU 與 .sbss 修正。`4667b2b` 做 FC bias/requant/clamp 硬體化；也負責合併與驗板紀錄。 | 原 `feat/elementwise-lut` 的合併是 `a3b82bf`，目前無獨立遠端 ref。 |
 | `william6008`（我們這邊） | `96895b4` 等 commit 完成共用 INT8 GEMM NPU、BRAM/MAC pipeline、FC/BMM 串接與模擬。後續完成常數 attention 剪枝、FC/BMM/SOFTMAX 相同列重用、最後 [CLS] 尾端縮列與產物忽略規則。 | 累積 LUT、BMM block dispatch、SOFTMAX ties、FC AXI writeback/read-ahead/paired bursts、MEAN packed sum、唯讀來源 cache clean、規格稽核及交接。原本的 16-row FC/requant engine 屬 `SyncMeow`。 |
 
-`SyncMeow` 與 `ivanyuchen` 的 commit 都保留在 `main`，目前遠端其餘分支都使用 `codex/` 前綴。作者歸屬來自實作 commit 和路徑，協作時未提交到 Git 的內容不在這份紀錄中。
+`SyncMeow` 與 `ivanyuchen` 的 commit 都保留在 `main`，清理前其餘分支都使用 `codex/` 前綴。作者歸屬來自實作 commit 和路徑，協作時未提交到 Git 的內容不在這份紀錄中。
 
-## 每條遠端分支
+## 清理前的遠端分支
 
 | 分支 | 快照 commit | 狀態 | 主要工作 |
 |---|---|---|---|
