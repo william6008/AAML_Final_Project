@@ -385,7 +385,20 @@ inline bool TryMeanLastAxis(const int8_t* in, const int* in_dims, int in_n,
   for (int r = 0; r < outer; ++r) {
     const int8_t* p = in + r * inner;
     int32_t sum = 0;
-    for (int c = 0; c < inner; ++c) sum += p[c];
+    if (inner == 512 && (reinterpret_cast<uintptr_t>(p) & 3u) == 0) {
+      // Flip bit 7 to bias each signed byte by 128. Each 16-bit lane
+      // receives 256 unsigned bytes, so its sum is at most 65280.
+      uint32_t lanes = 0;
+      for (int c = 0; c < 512; c += 4) {
+        uint32_t word;
+        __builtin_memcpy(&word, __builtin_assume_aligned(p + c, 4), sizeof(word));
+        word ^= 0x80808080u;
+        lanes += (word & 0x00ff00ffu) + ((word >> 8) & 0x00ff00ffu);
+      }
+      sum = static_cast<int32_t>((lanes & 0xffffu) + (lanes >> 16)) - 512 * 128;
+    } else {
+      for (int c = 0; c < inner; ++c) sum += p[c];
+    }
     // Same expression as reference_ops::QuantizedMeanOrSum (compute_sum=false).
     float float_mean = static_cast<float>(sum) /
                        static_cast<float>(num_elements_in_axis);
