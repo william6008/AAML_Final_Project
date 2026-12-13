@@ -1,12 +1,13 @@
 # AAML Final Project handoff
 
-Updated: 2026-12-12 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last commit on `main` counts. The previous chronological log is in `reports/handoff_log_2026-12-10_11.md`.
+Updated: 2026-12-13 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last commit on `main` counts. The previous chronological log is in `reports/handoff_log_2026-12-10_11.md`.
 
 ## Status
 
 ### Which branch to check out
 
 The course requirements, history review and open grading checks are in [the spec audit](reports/spec_history_2026-12-12.md).
+Git authorship and the 29 remote branches are listed in [the remote branch inventory](reports/remote_branches_2026-12-13.md).
 
 | Purpose | Branches (names after `codex/` use that prefix) |
 |---|---|
@@ -16,6 +17,8 @@ The course requirements, history review and open grading checks are in [the spec
 | Independent RTL candidate from main | `codex/npu-requant-writeback` for FC block output streaming |
 | Incremental software baselines, oldest first | `add-pair-lut` → `mul-pair-lut` → `sqdiff-pair-lut` → `sub-pair-lut` → `mul-broadcast-pair-lut` → `add-col-pair-lut` → `bmm-block` |
 | Already integrated into main | `gemm-kernel`, `attention-constant-prune`, `attention-row-reuse`, `softmax-row-reuse`, `fc-row-reuse`, `cls-only-ffn`, `cls-tail-row-limit`, `ignore-generated-artifacts` (local branch) |
+| Current RTL profiling | [npu-weight-read-ahead](https://github.com/william6008/AAML_Final_Project/blob/codex/npu-weight-read-ahead/reports/npu_weight_read_ahead.md), [npu-paired-weight-bursts](https://github.com/william6008/AAML_Final_Project/blob/codex/npu-paired-weight-bursts/reports/npu_paired_weight_bursts.md) |
+| Current RV32 profiling | [mean-packed-sum](https://github.com/william6008/AAML_Final_Project/blob/codex/mean-packed-sum/reports/mean_packed_sum.md), [gemm-readonly-cache-clean](https://github.com/william6008/AAML_Final_Project/blob/codex/gemm-readonly-cache-clean/reports/gemm_readonly_clean.md) |
 | Earlier RTL and workspace | `gemm-workspace`, `npu-burst-results`, `npu-write-stream` |
 | Zero additional writeback gain in the measured case | `npu-write-prime` at `1453224`, kept separate |
 | Rejected row-reuse experiments | `bmm-adjacent-reuse`, `fc-nonadjacent-reuse` |
@@ -35,6 +38,8 @@ The experimental workspace runs the firmware of `5d167c4` on the RTL of `4849695
 | Broadcast tables | MUL and ADD reach 34 nodes each. Combined static tables occupy 8.5 MiB | [MUL](reports/mul_broadcast_pair_lut_experiment.md), [ADD](reports/add_column_pair_lut_experiment.md) |
 | BMM block dispatch | Five-input BMM commands fall from 11,750 to 2,390. Host emulation slows down | [BMM](reports/bmm_block_experiment_2026-12-12.md) |
 | SOFTMAX tied maxima | Median host SOFTMAX time falls from 31.52M to 2.29M TSC ticks across five inputs | [SOFTMAX](reports/softmax_max_ties.md) |
+
+The combined weight-read experiment reduced a fixed-latency FC command from 79,768 to 75,419 cycles, with 512 to 256 weight bursts. Split-page cases saved 4.50–5.37%. The current candidate is on `codex/npu-paired-weight-bursts` for Vivado signoff. Packed MEAN reduced the RV32 guest instruction count by 32.2% in a four-row case, with 50,688 directed row results and ten host model inputs matching. The linked-constant cache-clean experiment removes 3,499,680 modeled cleans over five public inputs. FPGA timings for these candidates and the cache-coherence check are pending.
 
 For board comparisons, record the original menu `t` five-input cycles and `l → o` per-op cycles at each chosen revision. The pair-table-only baseline is `db6c80e`; the BMM increment is `a8ff8ad`.
 
