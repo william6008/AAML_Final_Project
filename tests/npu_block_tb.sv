@@ -79,6 +79,26 @@ module npu_block_tb;
     reg w_done = 0;
     integer b_wait = 0;
     reg profile_rq_write = 0;
+    reg fixed_latency = 0;
+    integer weight_offset = 0, weight_bursts = 0;
+    integer bias_cycles = 0, activation_cycles = 0, weight_addr_cycles = 0;
+    integer weight_beats = 0, weight_wait = 0, flush_cycles = 0, output_cycles = 0;
+    always @(posedge clk) if (profile_rq_write) begin
+        if (arvalid && arready_r && araddr >= 32'h210000 + weight_offset &&
+            araddr < 32'h250000 + weight_offset) weight_bursts = weight_bursts + 1;
+        case (dut.state_r)
+            dut.BI_ADDR, dut.BI_DATA: bias_cycles = bias_cycles + 1;
+            dut.LA_ADDR, dut.LA_DATA: activation_cycles = activation_cycles + 1;
+            dut.B_ADDR: weight_addr_cycles = weight_addr_cycles + 1;
+            dut.B_DATA: if (rvalid_r) weight_beats = weight_beats + 1;
+                        else weight_wait = weight_wait + 1;
+            dut.B_FLUSH: flush_cycles = flush_cycles + 1;
+            dut.OB_WAIT, dut.OB_AW, dut.OB_RD, dut.OB_W, dut.OB_RESP:
+                output_cycles = output_cycles + 1;
+            default: ;
+        endcase
+    end
+
     integer burst_start, write_cycles = 0, write_words = 0, write_bursts = 0;
 
     always @(posedge clk) begin
@@ -89,7 +109,7 @@ module npu_block_tb;
             awready_r <= 0; wready_r <= 0;
         end else begin
             // AR
-            arready_r <= !reading && ($random(seed) & 3) != 0;
+            arready_r <= !reading && (fixed_latency || ($random(seed) & 3) != 0);
             if (arvalid && arready_r) begin
                 if (araddr[1:0] != 0 || arsize != 3'b010 || arburst != 2'b01)
                     $fatal(1, "AR protocol");
@@ -100,7 +120,7 @@ module npu_block_tb;
                 rd_word <= araddr >> 2;
                 rd_beat <= 0;
                 rd_len <= {1'b0, arlen} + 9'd1;
-                rd_wait <= $unsigned($random(seed)) % (max_lat + 1);
+                rd_wait <= fixed_latency ? max_lat : $unsigned($random(seed)) % (max_lat + 1);
                 arready_r <= 0;
             end
             // R
@@ -112,16 +132,16 @@ module npu_block_tb;
                     end else begin
                         rd_beat <= rd_beat + 1;
                         rd_word <= rd_word + 1;
-                        rvalid_r <= ($random(seed) % 5) != 0;
+                        rvalid_r <= fixed_latency || ($random(seed) % 5) != 0;
                     end
                 end else if (rd_wait > 0) begin
                     rd_wait <= rd_wait - 1;
                 end else if (!rvalid_r) begin
-                    rvalid_r <= ($random(seed) % 5) != 0;
+                    rvalid_r <= fixed_latency || ($random(seed) % 5) != 0;
                 end
             end
             // AW
-            awready_r <= !aw_have && ($random(seed) % 3) != 0;
+            awready_r <= !aw_have && (fixed_latency || ($random(seed) % 3) != 0);
             if (awvalid && awready_r) begin
                 burst_start = cycle;
                 if (awaddr[1:0] != 0 || awsize != 3'b010 || awburst != 2'b01)
@@ -150,7 +170,7 @@ module npu_block_tb;
                     write_bursts = write_bursts + 1;
                     w_done <= 1;
                     wready_r <= 0;
-                    b_wait <= $unsigned($random(seed)) % 6;
+                    b_wait <= fixed_latency ? 2 : $unsigned($random(seed)) % 6;
                 end
                 w_beat <= w_beat + 1;
             end
@@ -518,11 +538,18 @@ module npu_block_tb;
         rst_n = 1;
         if ($test$plusargs("rq_write_profile")) begin
             profile_rq_write = 1;
-            run_rq(16, 512, 512, 512, 32'h200000, 32'h210000, 32'h270000,
+            fixed_latency = $test$plusargs("fixed_latency");
+            if ($value$plusargs("weight_offset=%d", weight_offset)) ;
+            run_rq(16, 512, 512, 512, 32'h200000, 32'h210000 + weight_offset, 32'h270000,
                    32'h280000, 110, 0, 1077444564, 12, -109, -128, 127,
                    0, "FC write profile");
             if (errors || write_words != 2048 || write_bursts != 16)
                 $fatal(1, "FC write profile failed");
+            $display("Weight offset=%0d burst count=%0d", weight_offset, weight_bursts);
+            if (weight_beats != 65536) $fatal(1, "unexpected weight traffic");
+            $display("FC phases: bias=%0d A=%0d B_addr=%0d B_beats=%0d B_wait=%0d flush=%0d output=%0d",
+                     bias_cycles, activation_cycles, weight_addr_cycles, weight_beats,
+                     weight_wait, flush_cycles, output_cycles);
             $display("PASS FC writes: words=%0d bursts=%0d AW-to-WLAST cycles=%0d",
                      write_words, write_bursts, write_cycles);
             $finish;
