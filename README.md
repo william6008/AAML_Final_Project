@@ -55,11 +55,12 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
     - then `+ zp` and clamp.
   - `tests/requant_golden.cc` checks this formula against TFLM on 12.8M cases.
   - While one weight row's 16 results are requantized, the next weight row is already streaming.
+- **Weight reads and output writes.** Block-requant commands can issue the next read address during the previous row's MAC drain. Two adjacent K=512 weight rows share an INCR burst when the 4 KiB boundary allows it. Output BRAM supplies one W beat per accepted cycle after priming. See [the weight-read benchmark](reports/npu_paired_weight_bursts.md) and [the output-write benchmark](reports/npu_requant_writeback.md).
 - **Fallback.** Shapes the NPU does not support keep the CPU requant (O2-A path) or the per-row path. This covers `shift > 0`, no bias, output depth not a multiple of 4, and a single row (the pooler and classifier). The same applies when the NPU reports an error.
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
 ### BATCH_MATMUL on the NPU
-`reference/batch_matmul.h` checks each query vector against row 0 and copies the output on a byte-exact match. For consecutive nonmatching INT8 rows that satisfy the existing NPU block guards (aligned pointers, depth divisible by four, supported sizes and offsets), it sends up to 16 query rows with one block command. The block returns INT32 accumulators; the kernel applies the same TFLM requantization and clamp per output. If a block command fails or the shape is unsupported, it uses the prior single-row GEMV or reference path. This BMM block route is experimental and remains on an isolated branch pending board profiling. The SOFTMAX row reuse is unchanged.
+`reference/batch_matmul.h` checks each query vector against row 0 and copies the output on a byte-exact match. For consecutive nonmatching INT8 rows that satisfy the existing NPU block guards (aligned pointers, depth divisible by four, supported sizes and offsets), it sends up to 16 query rows with one block command. The block returns INT32 accumulators; the kernel applies the same TFLM requantization and clamp per output. If a block command fails or the shape is unsupported, it uses the prior single-row GEMV or reference path. The consolidated branch includes BMM block dispatch. Board profiling is pending.
 
 ### INT8 elementwise fast paths (O1)
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
@@ -68,7 +69,7 @@ The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`,
 - **Two-input ADD/MUL/SQUARED_DIFFERENCE/SUB tables (experimental).** Invoke can index a Prepare-time 256×256 table with the two INT8 bytes. ADD also supports last-axis column broadcast, MUL supports last-axis row broadcast, and SQUARED_DIFFERENCE and SUB retain their supported broadcast layouts. A shape or parameter mismatch uses the existing exact path.
 - **MUL.** The reference formula, specialised for the broadcast pattern.
 - **One single-valued operand.** The whole op becomes a 256-entry output table.
-- **MEAN over the last axis.** An exact integer sum, then the reference float finalization.
+- **MEAN over the last axis.** Aligned 512-byte INT8 rows use packed word loads and two independent unsigned sum lanes. The kernel folds them into the exact signed sum and uses the reference float finalization. Other rows use the scalar sum.
 - **Fallback.** Unsupported broadcasts and parameters (for example `output_shift > 0`) use the reference kernel.
 - **Verification.** Every model node, all 65,536 input pairs, plus random parameter sets (`x86_sw/tools/run_ew_verify.sh`).
 
@@ -93,7 +94,7 @@ R-type CUSTOM-0, `funct3 = 3`; `funct7` selects the command (decoded on `funct7[
 | 7 | bias base | INT8 output base | bias and output |
 | 8 | - | - | run block + requant: INT8 `Y[m][n]` at `out + m*N + n`, N%4 == 0, N <= 2048 |
 
-The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error response. On any non-zero status the software falls back to the CPU path. Coherence is handled in software: `cbo_clean` of data the NPU reads and of the output range, then `fence`, then the command, then `cbo_invalidate` of the output range.
+The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error response. On any non-zero status the software falls back to the CPU path. Software cleans activation and output cache lines before the command and invalidates output lines afterward. Source weight and bias lines wholly inside linker-defined .rodata can skip the clean because the bootloader receives them in DDR through JTAG and the application treats them as read-only. Writable and section-edge data retain cache maintenance. See [the cache trace](reports/gemm_readonly_clean.md).
 
 ## Hardware and platform changes
 
