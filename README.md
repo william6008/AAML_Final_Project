@@ -48,6 +48,35 @@ met post-route timing with WNS +0.194 ns and WHS
 +0.009 ns. Whole-design utilization was 33,348 LUTs,
 31,262 registers, 38 BRAM tiles and 98 DSPs.
 
+
+### Reduce Compute on the FPGA
+
+The optional `bert_medium_int8_reduce.tflite` model changes the BERT graph
+and intermediate tensor shapes. The export uses the x86 branch's Reduce
+Compute graph rewrite. It folded six attention blocks after checking their
+INT8 score dependence and limited the final encoder tail to the CLS row,
+taking the graph from 358 to 311 operators. The original model remains the default.
+
+Both models used the same 70 MHz FPGA bitstream and the same five public
+inputs. The runner produced byte-identical logits and passed all five golden
+tests in both runs.
+
+| Model | Total Invoke cycles | Total Invoke time |
+|---|---:|---:|
+| Original BERT | 1,013,402,697 | 14.477 s |
+| BERT with Reduce Compute | 877,935,932 | 12.542 s |
+
+The reduced graph saved 13.37% of the full inference cycles. The firmware
+build converts the chosen model into its generated C array and header.
+
+From the repository root, program the same bitstream and build the alternate
+firmware, then choose `t`:
+
+```sh
+make -C Platform prog
+make -C Platform run MODEL_FILE=bert_medium_int8_reduce.tflite
+```
+
 ## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
 | Version (commit on `main`) | Total cycles | Per sample | vs. original software |
