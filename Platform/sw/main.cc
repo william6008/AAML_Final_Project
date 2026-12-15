@@ -33,6 +33,8 @@ const MenuItem kMainItems[] = {
 #ifdef TFLM_MODEL_ENABLED
     MENU_ITEM('t', "TFLM inference, verification, and cycles",
               tflm_run_inference),
+    MENU_ITEM('b', "BERT baseline with GEMM NPU and CPU kernels",
+              tflm_run_vector_baseline),
 #endif
     MENU_ITEM('p', "Performance counter tests", perf_test_menu),
     MENU_ITEM('i', "System info", do_system_info),

@@ -12,6 +12,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
+#include "bert_vector.h"
+
 #include "tensorflow/lite/kernels/internal/reference/transpose.h"
 
 #include "tensorflow/lite/c/common.h"
@@ -90,6 +92,16 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
       tflite::micro::GetEvalInput(context, node, kInputTensor);
   TfLiteEvalTensor* output =
       tflite::micro::GetEvalOutput(context, node, kOutputTensor);
+  const auto shape = tflite::micro::GetTensorShape(input);
+  if (input->type == kTfLiteInt8 && size == 4 && shape.DimensionsCount() == 4 &&
+      shape.Dims(0) == 1 && perm_data[0] == 0 && perm_data[1] == 2 &&
+      perm_data[2] == 1 && perm_data[3] == 3) {
+    const int rows = shape.Dims(1), groups = shape.Dims(2), bytes = shape.Dims(3);
+    if (bert_vector::Transfer(bert_vector::kTranspose, input->data.int8,
+                              shape.FlatSize(), nullptr, output->data.int8,
+                              rows, bytes, groups * bytes, groups, bytes, 0, false))
+      return kTfLiteOk;
+  }
   switch (input->type) {
     case kTfLiteFloat32:
       reference_ops::Transpose(params, tflite::micro::GetTensorShape(input),
