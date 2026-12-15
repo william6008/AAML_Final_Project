@@ -1,3 +1,4 @@
+#include "bert_vector.h"
 #include "tflm_runner.h"
 
 #include <stdint.h>
@@ -38,8 +39,10 @@ void print_duration(uint64_t cycles) {
 
 }  // namespace
 
-void tflm_run_inference(void) {
+static void run_inference(bool vector_hardware) {
   reset_profile_state();
+  bert_vector::GetState() = {};
+  bert_vector::GetState().enabled = vector_hardware;
 
   printf("\n=== TFLM Functional Verification ===\n");
   printf("Model: %s (%d bytes)\n", MODEL_NAME, g_model_len);
@@ -99,6 +102,11 @@ void tflm_run_inference(void) {
     printf("Output bytes: %u\n", (unsigned)output->bytes);
         
     model_io_verify_output(output, sample_index);
+    printf("Output bytes hex:");
+    const auto* bytes = reinterpret_cast<const uint8_t*>(output->data.data);
+    for (size_t i = 0; i < output->bytes; ++i)
+      printf(" %02x", (unsigned)bytes[i]);
+    putchar('\n');
     print_duration(cycles);
   }
 
@@ -107,7 +115,26 @@ void tflm_run_inference(void) {
     printf("\nTotal for %u samples:\n", (unsigned)sample_count);
     print_duration(total_cycles);
   }
+  const auto& vector = bert_vector::GetState();
+  printf("Vector NPU calls (ADD SUB MUL SQDIFF): %u %u %u %u, errors %u\n",
+         (unsigned)vector.calls[0], (unsigned)vector.calls[1],
+         (unsigned)vector.calls[2], (unsigned)vector.calls[3],
+         (unsigned)vector.errors);
+  printf("Vector transfers (RESHAPE SLICE TRANSPOSE GATHER): %u %u %u %u\n",
+         (unsigned)vector.transfers[0], (unsigned)vector.transfers[1],
+         (unsigned)vector.transfers[2], (unsigned)vector.transfers[3]);
+  printf("Vector NPU calls (TANH RSQRT MEAN): %u %u %u\n",
+         (unsigned)vector.lookup_calls[0], (unsigned)vector.lookup_calls[1],
+         (unsigned)vector.mean_calls);
+  printf("Scalar NPU calls (CAST QUANTIZE DEQUANTIZE): %u %u %u\n",
+         (unsigned)vector.cast_calls, (unsigned)vector.quantize_calls,
+         (unsigned)vector.dequantize_calls);
+  printf("Softmax NPU calls: %u\n", (unsigned)vector.softmax_calls);
+
 }
+
+void tflm_run_inference(void) { run_inference(true); }
+void tflm_run_vector_baseline(void) { run_inference(false); }
 // ---------------------------------------------------------------------------
 // Per-op mcycle profile (menu l -> o). Not part of the graded `t` flow.
 // Profiling adds two mcycle reads per node and per GEMM command, so the

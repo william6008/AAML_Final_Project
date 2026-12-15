@@ -6,8 +6,9 @@ set -u
 OUT=${OUT:-/tmp/npu_block_tb}
 mkdir -p "$OUT"
 RTL=Platform/hw/srcs/NPU.v
-iverilog -g2012 -o "$OUT/blk.vvp" tests/npu_block_tb.sv "$RTL" || exit 2
-iverilog -g2012 -o "$OUT/old.vvp" tests/npu_gemm_tb.sv "$RTL" || exit 2
+VECTOR_RTL=(Platform/hw/srcs/bert_vector.v Platform/hw/srcs/bert_binary_lane.v Platform/hw/srcs/bert_row_sum.v Platform/hw/srcs/bert_scalar.v Platform/hw/srcs/bert_softmax.v)
+iverilog -g2012 -o "$OUT/blk.vvp" tests/npu_block_tb.sv "$RTL" "${VECTOR_RTL[@]}" || exit 2
+iverilog -g2012 -o "$OUT/old.vvp" tests/npu_gemm_tb.sv "$RTL" "${VECTOR_RTL[@]}" || exit 2
 ok=1
 vvp "$OUT/old.vvp" | grep -iE "PASS|FAIL|fatal" || ok=0
 for s in ${SEEDS:-1 2 3}; do
@@ -28,9 +29,9 @@ R4 wrong A bank	la_row_r == gm)	la_row_r == (gm ^ 1))
 R5 A lanes zero-extended	ba = $signed({{2{blk_a_word_r[bm][8*bl+7]}},	ba = $signed({2'b00,
 R6 A stride ignored	la_row_addr_r <= la_row_addr_r +	la_row_addr_r <= a_base_r +
 R7 K limit not checked	k_r > 16'd2048 || n_r == 0) begin	n_r == 0) begin
-R8 WLAST early	M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);	M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd2);
-R10 write data index moves early	M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];	M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0] + {3'd0, M_AXI_WVALID & ~M_AXI_WREADY}];
-R9 status ignores AXI errors	NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?	NPU_out <= 1'b0 ?
+R8 WLAST early	gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);	gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd2);
+R10 write data index moves early	gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];	gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0] + {3'd0, gemm_M_AXI_WVALID & ~M_AXI_WREADY}];
+R9 status ignores AXI errors	gemm_NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?	gemm_NPU_out <= 1'b0 ?
 R11 requant nudge 2^29	(rq_p3 + 64'sd1073741824)	(rq_p3 + 64'sd536870912)
 R12 rounding ignores sign	+ {31'd0, rq_h4[31]};	+ 32'd0;
 R13 out zero point dropped	$signed(rq_q5) + $signed(rq_zp_r);	$signed(rq_q5) + 33'sd0;
@@ -52,7 +53,7 @@ if s.count(o) == 0: sys.exit(1)  # every occurrence is mutated
 open(sys.argv[2], "w").write(s.replace(o, n))
 PY
   # A mutant that does not compile is a script error, not a kill.
-  iverilog -g2012 -o "$OUT/mut.vvp" tests/npu_block_tb.sv "$OUT/mut.v" || { echo "$name: COMPILE ERROR"; exit 2; }
+  iverilog -g2012 -o "$OUT/mut.vvp" tests/npu_block_tb.sv "$OUT/mut.v" "${VECTOR_RTL[@]}" || { echo "$name: COMPILE ERROR"; exit 2; }
   r=$(timeout 600 vvp "$OUT/mut.vvp" +seed=1 +lat=12 +quiet 2>&1 | grep -iE "PASS|FAIL|fatal|timeout" | tail -1)
   case "$r" in PASS*) echo "$name: SURVIVED";; *) echo "$name: KILLED ($r)"; killed=$((killed+1));; esac
 done < "$MUTS_FILE"

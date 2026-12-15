@@ -21,6 +21,8 @@
 
 #include <type_traits>
 
+#include "bert_vector.h"
+
 #include "tensorflow/lite/kernels/internal/common.h"
 #include "tensorflow/lite/kernels/internal/cppmath.h"
 #include "tensorflow/lite/kernels/internal/max.h"
@@ -307,6 +309,38 @@ static_assert(std::is_trivial<SqDiff>::value, "SqDiff must be trivial");
 inline AddSub& AddSubScratch() { static AddSub s; return s; }
 inline SqDiff& SqDiffScratch() { static SqDiff s; return s; }
 
+inline bool TryVector(const tflite::ArithmeticParams& p, bert_vector::Op operation,
+                      const tflite::RuntimeShape& s1, const int8_t* d1,
+                      const tflite::RuntimeShape& s2, const int8_t* d2,
+                      const tflite::RuntimeShape& out_shape, int8_t* out) {
+#if defined(__riscv)
+  const Pattern p1 = Classify(s1, out_shape);
+  const Pattern p2 = Classify(s2, out_shape);
+  if (p1 == kUnsupported || p2 == kUnsupported || out_shape.DimensionsCount() == 0)
+    return false;
+  int cols = out_shape.Dims(out_shape.DimensionsCount() - 1);
+  if (cols <= 0 || s1.FlatSize() <= 0 || s2.FlatSize() <= 0) return false;
+  int rows = out_shape.FlatSize() / cols;
+  // Full/scalar pairs have no row boundary. Let the AXI engine tile the flat
+  // tensor directly instead of making a separate burst for each short row.
+  if ((p1 == kFull || p1 == kScalar) && (p2 == kFull || p2 == kScalar) &&
+      out_shape.FlatSize() <= 65535) {
+    cols = out_shape.FlatSize();
+    rows = 1;
+  }
+  Access a1, a2;
+  a1.Init(d1, p1, cols);
+  a2.Init(d2, p2, cols);
+  return bert_vector::Try(operation, p, d1, s1.FlatSize(), d2, s2.FlatSize(),
+                          out, rows, cols, a1.row_stride, a2.row_stride,
+                          a1.col_stride != 0, a2.col_stride != 0);
+#else
+  (void)p; (void)operation; (void)s1; (void)d1; (void)s2; (void)d2;
+  (void)out_shape; (void)out;
+  return false;
+#endif
+}
+
 inline bool TryAddSub(const tflite::ArithmeticParams& p, bool sub,
                       const tflite::RuntimeShape& s1, const int8_t* d1,
                       const tflite::RuntimeShape& s2, const int8_t* d2,
@@ -316,6 +350,8 @@ inline bool TryAddSub(const tflite::ArithmeticParams& p, bool sub,
   if (p.output_shift > 0) return false;
   if (Classify(s1, so) == kUnsupported || Classify(s2, so) == kUnsupported)
     return false;
+  if (TryVector(p, sub ? bert_vector::kSub : bert_vector::kAdd, s1, d1, s2, d2, so, out))
+    return true;
   AddSub& f = AddSubScratch();
   f.Init(p, sub);
   const bool ok = Run(s1, d1, s2, d2, so, out, f);
@@ -331,6 +367,8 @@ inline bool TrySqDiff(const tflite::ArithmeticParams& p,
   if (p.output_shift > 0) return false;
   if (Classify(s1, so) == kUnsupported || Classify(s2, so) == kUnsupported)
     return false;
+  if (TryVector(p, bert_vector::kSquaredDifference, s1, d1, s2, d2, so, out))
+    return true;
   SqDiff& f = SqDiffScratch();
   f.Init(p);
   const bool ok = Run(s1, d1, s2, d2, so, out, f);
@@ -343,6 +381,7 @@ inline bool TryMul(const tflite::ArithmeticParams& p,
                    const tflite::RuntimeShape& s2, const int8_t* d2,
                    const tflite::RuntimeShape& so, int8_t* out) {
   if (Disabled()) return false;
+  if (TryVector(p, bert_vector::kMul, s1, d1, s2, d2, so, out)) return true;
   Mul f;
   f.Init(p);
   const bool ok = Run(s1, d1, s2, d2, so, out, f);
