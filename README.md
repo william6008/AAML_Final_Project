@@ -7,7 +7,48 @@ BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, 
 
 The grading flow is unchanged: `make prog && make run`, then menu `t`.
 
-## Results (board, `Invoke()` mcycle, 5 public samples, all PASS)
+## BERT operator hardware branch
+
+The model has 358 nodes and 17 operator types. The existing GEMM NPU handles
+FULLY_CONNECTED and BATCH_MATMUL. The added engines serve these model paths:
+
+| Model operators | Datapath |
+|---|---|
+| ADD, SUB, MUL, SQUARED_DIFFERENCE | Signed INT8 arithmetic, strided broadcast, and exact TFLM requantization |
+| RESHAPE, STRIDED_SLICE, TRANSPOSE, GATHER | Byte-strobed DDR transfers, with hardware row addresses for the model's transpose and indexed embedding lookup |
+| MEAN | Signed row reduction and search of exact INT8 output thresholds |
+| SOFTMAX | Row maximum, exponential lookup, fixed-point sum, gemmlowp reciprocal and INT8 requantization |
+| TANH, RSQRT | INT8 output tables generated from the prepared TFLM parameters |
+| CAST, QUANTIZE, DEQUANTIZE | IEEE binary32 conversion for the model's tensor types and a hardware quantization threshold search |
+
+MEAN, SOFTMAX, TANH, RSQRT and QUANTIZE generate parameter tables during
+TFLM Prepare. The supplied model and tensor layout are used directly. For a
+matched latency comparison, run menu `b` for the existing GEMM NPU plus CPU
+kernels and `t` for the same firmware with the additional offloads. Both
+report complete `Invoke()` cycles and golden outputs. Standalone RTL checks
+are available through `tests/run_bert_op_hardware.sh`.
+
+
+### Arty A7 results
+
+Five public inputs were measured using the full `Invoke()` interval.
+
+| Mode | Clock | Total cycles | Total time |
+|---|---:|---:|---:|
+| Original project | 75 MHz | 3,558,840,704 | 47.451 s |
+| Same new firmware, existing GEMM only (menu `b`) | 70 MHz | 3,530,573,219 | 50.437 s |
+| Existing GEMM and all added paths (menu `t`) | 70 MHz | 1,013,403,756 | 14.477 s |
+
+The same-clock comparison gives **3.48×** faster inference.
+Wall time is **3.28×** faster
+than the original 75 MHz project. Both modes passed all five golden tests
+and produced byte-identical output. The board counters confirmed execution
+of all 15 added paths with zero AXI errors. The integrated 70 MHz design
+met post-route timing with WNS +0.194 ns and WHS
++0.009 ns. Whole-design utilization was 33,348 LUTs,
+31,262 registers, 38 BRAM tiles and 98 DSPs.
+
+## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
 | Version (commit on `main`) | Total cycles | Per sample | vs. original software |
 |---|---:|---:|---:|
@@ -17,7 +58,7 @@ The grading flow is unchanged: `make prog && make run`, then menu `t`.
 | + FC block mode, 16 rows per weight pass (O2-A, c5b5b1f) | 4.97G | 0.99G | 53x |
 | + bias/requant/clamp in the NPU (O2-B, 4667b2b) | **3.55G** | **0.71G** | **74x** |
 
-The clock is 75 MHz, set by `PLATFORM_CLOCK_HZ` in `Platform/sw/app/platform_config.h`. Post-route timing is met: WNS +0.136 ns, WHS +0.009 ns. Utilization is LUT 49.5%, BRAM 27.4%, DSP 30.0%.
+The 75 MHz main-branch build in this table met post-route timing with WNS +0.136 ns and WHS +0.009 ns. Utilization was LUT 49.5%, BRAM 27.4%, and DSP 30.0%.
 
 ## Exactness
 
@@ -36,7 +77,7 @@ These steps run once in `AllocateTensors()` / `Prepare` (patched `MicroGraph`, u
 2. **Liveness pruning.** A reverse tensor-liveness pass then skips only unused, side-effect-free FULLY_CONNECTED, BATCH_MATMUL, RESHAPE and TRANSPOSE nodes.
 3. **[CLS] tail.** Prepare checks the exact final graph signature (slice of row 0, residual, LayerNorm, FFN). Only if it matches does the tail run on row 0 alone; shapes are restored before the next Invoke. If the slice selected another row, the optimization would stay off.
 
-If a proof does not hold, the original kernels run. No weights are rewritten or reordered, the `.tflite` file is the original, and no lookup table is built at Prepare time. The O1/O2 work below needs no preprocessing.
+If a proof does not hold, the original kernels run. These pruning passes keep the original model and weight layout. The hardware parameter tables described above are prepared separately from these passes.
 
 Details: `reports/attention_prune_2026-12-11.md`, `reports/cls_only_ffn_2026-12-11.md`, `reports/cls_tail_row_limit_2026-12-11.md`.
 
@@ -94,7 +135,7 @@ The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error respon
 
 ## Hardware and platform changes
 
-- CPU: decoupled-frontend RV32IM core with a pipelined I-cache, ported from CUSTOM_SoC_Platform, at 75 MHz (the original core reaches only 65 MHz). Ports, CSR/mcycle, AXI and the memory map are unchanged.
+- CPU: decoupled-frontend RV32IM core with a pipelined I-cache, ported from CUSTOM_SoC_Platform. The clock is set by `PLATFORM_CLOCK_HZ` in `Platform/sw/app/platform_config.h`. Ports, CSR/mcycle, AXI and the memory map are unchanged.
 - `Platform/sw/runtime/linker.ld`: `.sbss` / `.scommon` now fall inside `[__bss_start, __bss_end)`, so crt0 zeroes them. Before this, small zero-initialized statics held DDR garbage, which also corrupted the `printf("%.6f")` lines after inference.
 - Not changed: `build_SoC.tcl`, `.xdc`, the memory map, AXI master/slave settings, the NPU M_AXI width (32-bit), mcycle logic, and the `make prog` / `make run` / menu flow.
 
