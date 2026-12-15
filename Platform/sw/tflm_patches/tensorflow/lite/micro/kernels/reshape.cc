@@ -104,7 +104,7 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
   // Do nothing for in-place reshape.
   if (input->data.raw != output->data.raw) {
     // Otherwise perform reshape with copy.
-    if (input_bytes <= 65535 &&
+    if (input_bytes >= 4096 && input_bytes <= 65535 &&
         bert_vector::Transfer(bert_vector::kReshape, input->data.raw, input_bytes,
                               nullptr, output->data.raw, 1, input_bytes, 0, 1, 0, 0, false))
       return kTfLiteOk;
