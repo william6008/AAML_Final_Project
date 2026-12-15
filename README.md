@@ -109,6 +109,17 @@ make run      # menu: t = inference on the public samples (PASS/FAIL + cycles)
 
 On the board, `l` then `o` prints a per-node cycle profile for one sample.
 
+## x86 host runners
+
+Run these commands from the repository root and choose `t` for the five public
+inputs.
+
+- `make -C x86_sw run` runs the existing x86 host build.
+- `make -C x86_sw run-reduce` runs the reduce-compute model rewrite on the host.
+
+Use `AAML_DISABLE_REDUCE_COMPUTE=1 make -C x86_sw run-reduce` for an A/B
+comparison with the same reduce-compute executable and its original model.
+
 ## Verification
 
 | What | How | Result |

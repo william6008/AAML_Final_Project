@@ -34,7 +34,7 @@ TFLM_OBJS += $(patsubst $(TFLM_SRC)/%.c,$(OBJ)/tflm/%.o,$(filter %.c,$(TFLM_FILE
 OBJS := $(APP_OBJS) $(TFLM_OBJS) $(OBJ)/model_data.o
 
 .DEFAULT_GOAL := all
-.PHONY: all prepare binary run clean
+.PHONY: all prepare binary run run-reduce clean
 
 # Re-enter make so it can discover the copied TFLM source files.
 all: prepare
@@ -86,6 +86,9 @@ $(OBJ)/%.o: %.cc
 
 run: all
 	./$(BUILD)/main
+
+run-reduce:
+	$(MAKE) -C ../x86_sw_reduce_compute run
 
 clean:
 	rm -rf $(BUILD)
