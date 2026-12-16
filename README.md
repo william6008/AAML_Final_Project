@@ -1,13 +1,51 @@
 # Final Project: BERT-Medium INT8 Accelerator
 
-BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, Arty A7-100T) with TensorFlow Lite Micro. The work has three parts:
-- a custom NPU for FULLY_CONNECTED and BATCH_MATMUL;
-- exact software fast paths for the INT8 elementwise operators;
+BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, Arty A7-100T) with TensorFlow Lite Micro. The implementation combines the following work.
+
+- a custom NPU for FULLY_CONNECTED and BATCH_MATMUL, plus 15 added operator paths
+- exact software fast paths for the INT8 elementwise operators
 - exact Prepare-time and runtime pruning.
 
 The grading flow is unchanged: `make prog && make run`, then menu `t`.
 
-## Results (board, `Invoke()` mcycle, 5 public samples, all PASS)
+## BERT operator hardware
+
+The model has 358 nodes and 17 operator types. The existing GEMM NPU handles
+FULLY_CONNECTED and BATCH_MATMUL. The added engines serve these model paths:
+
+| Model operators | Datapath |
+|---|---|
+| ADD, SUB, MUL, SQUARED_DIFFERENCE | Signed INT8 arithmetic, strided broadcast, and exact TFLM requantization |
+| RESHAPE, STRIDED_SLICE, TRANSPOSE, GATHER | Byte-strobed DDR transfers, with hardware row addresses for the model's transpose and indexed embedding lookup |
+| MEAN | Signed row reduction and search of exact INT8 output thresholds |
+| SOFTMAX | Row maximum, exponential lookup, fixed-point sum, gemmlowp reciprocal and INT8 requantization |
+| TANH, RSQRT | INT8 output tables generated from the prepared TFLM parameters |
+| CAST, QUANTIZE, DEQUANTIZE | IEEE binary32 conversion for the model's tensor types and a hardware quantization threshold search |
+
+MEAN, SOFTMAX, TANH, RSQRT and QUANTIZE generate parameter tables during
+TFLM Prepare. The supplied model and tensor layout are used directly. For a
+matched latency comparison, run menu `b` for the existing GEMM NPU plus CPU
+kernels and `t` for the same firmware with the additional offloads. Both
+report complete `Invoke()` cycles and golden outputs. Standalone RTL checks
+are available through `tests/run_bert_op_hardware.sh`.
+
+
+### Arty A7 results
+
+The final candidate runs the original `bert_medium_int8.tflite` model at 75 MHz. The complete Invoke interval was measured over five public inputs.
+
+| Mode | Clock | Total cycles | Total time | Golden tests |
+| --- | ---: | ---: | ---: | --- |
+| Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,396,276,065 | 45.283 s | 5/5 PASS |
+| GEMM, BMM blocks and added operator hardware, menu `t` | 75 MHz | 859,576,126 | 11.461 s | 5/5 PASS |
+
+Both modes produced identical output bytes and zero vector errors. The same-clock comparison gives 3.95x faster Invoke. Before BMM block dispatch, the 75 MHz operator-hardware candidate took 1,028,690,560 cycles and 13.715 s. The BMM integration reduced its cycles by about 16.4%.
+
+The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final validation report records the build and UART evidence.
+
+See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
+
+## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
 | Version (commit on `main`) | Total cycles | Per sample | vs. original software |
 |---|---:|---:|---:|
@@ -17,7 +55,7 @@ The grading flow is unchanged: `make prog && make run`, then menu `t`.
 | + FC block mode, 16 rows per weight pass (O2-A, c5b5b1f) | 4.97G | 0.99G | 53x |
 | + bias/requant/clamp in the NPU (O2-B, 4667b2b) | **3.55G** | **0.71G** | **74x** |
 
-The clock is 75 MHz, set by `PLATFORM_CLOCK_HZ` in `Platform/sw/app/platform_config.h`. Post-route timing is met: WNS +0.136 ns, WHS +0.009 ns. Utilization is LUT 49.5%, BRAM 27.4%, DSP 30.0%.
+The 75 MHz main-branch build in this table met post-route timing with WNS +0.136 ns and WHS +0.009 ns. Utilization was LUT 49.5%, BRAM 27.4%, and DSP 30.0%.
 
 ## Exactness
 
@@ -36,7 +74,7 @@ These steps run once in `AllocateTensors()` / `Prepare` (patched `MicroGraph`, u
 2. **Liveness pruning.** A reverse tensor-liveness pass then skips only unused, side-effect-free FULLY_CONNECTED, BATCH_MATMUL, RESHAPE and TRANSPOSE nodes.
 3. **[CLS] tail.** Prepare checks the exact final graph signature (slice of row 0, residual, LayerNorm, FFN). Only if it matches does the tail run on row 0 alone; shapes are restored before the next Invoke. If the slice selected another row, the optimization would stay off.
 
-If a proof does not hold, the original kernels run. No weights are rewritten or reordered, the `.tflite` file is the original, and no lookup table is built at Prepare time. The O1/O2 work below needs no preprocessing.
+If a proof does not hold, the original kernels run. These pruning passes keep the original model and weight layout. The hardware parameter tables described above are prepared separately from these passes.
 
 Details: `reports/attention_prune_2026-12-11.md`, `reports/cls_only_ffn_2026-12-11.md`, `reports/cls_tail_row_limit_2026-12-11.md`.
 
@@ -58,7 +96,7 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
 ### BATCH_MATMUL on the NPU
-`reference/batch_matmul.h` uses the single-row GEMV command (one vector against N rows). An output row is reused only after a byte-exact comparison of its input vector. The SOFTMAX row reuse works the same way.
+`reference/batch_matmul.h` groups up to 16 eligible INT8 query rows into the existing block command, sharing one weight pass. The CPU applies the original TFLM requantization to the returned INT32 accumulators. Runtime checks cover depth, offsets, alignment and stride. Unsupported inputs use the single-row path, and a failed block command falls back to that path. Input rows are reused after a byte-exact comparison. The BMM dispatcher originates from `a8ff8ad`, integrated in `36c0b5b`.
 
 ### INT8 elementwise fast paths (O1)
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
@@ -94,7 +132,7 @@ The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error respon
 
 ## Hardware and platform changes
 
-- CPU: decoupled-frontend RV32IM core with a pipelined I-cache, ported from CUSTOM_SoC_Platform, at 75 MHz (the original core reaches only 65 MHz). Ports, CSR/mcycle, AXI and the memory map are unchanged.
+- CPU: decoupled-frontend RV32IM core with a pipelined I-cache, ported from CUSTOM_SoC_Platform. The clock is set by `PLATFORM_CLOCK_HZ` in `Platform/sw/app/platform_config.h`. Ports, CSR/mcycle, AXI and the memory map are unchanged.
 - `Platform/sw/runtime/linker.ld`: `.sbss` / `.scommon` now fall inside `[__bss_start, __bss_end)`, so crt0 zeroes them. Before this, small zero-initialized statics held DDR garbage, which also corrupted the `printf("%.6f")` lines after inference.
 - Not changed: `build_SoC.tcl`, `.xdc`, the memory map, AXI master/slave settings, the NPU M_AXI width (32-bit), mcycle logic, and the `make prog` / `make run` / menu flow.
 
@@ -103,9 +141,11 @@ The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error respon
 Run from `Platform/`, using the course toolchain (SiFive GCC 10.1 `riscv64-unknown-elf`). `Platform/sw/project.mk` is tracked on purpose: it selects `bert_medium_int8.tflite`, `bert_stream_fe` and the 8 MB tensor arena.
 
 ```bash
-make prog
-make run      # menu: t = inference on the public samples (PASS/FAIL + cycles)
+make prog && make run
+# Choose t for the five public samples and Invoke cycles.
 ```
+
+Use a serial build with the course GCC 10.1 toolchain on PATH. The generated model header is consumed during the first build.
 
 On the board, `l` then `o` prints a per-node cycle profile for one sample.
 
@@ -115,9 +155,20 @@ On the board, `l` then `o` prints a per-node cycle profile for one sample.
 |---|---|---|
 | Whole model, every node | x86 `GEMM_EMULATE=1` build, `./build-gemm-emulate/main --ew-ab 5`: reference kernels vs. all fast paths | 1545 node outputs and logits byte-identical |
 | NPU RTL | `tests/run_npu_block.sh` (iverilog): random AXI backpressure and latency, AXI stability checks, SLVERR, whole-memory compare against a golden model | 9/9 runs, 20/20 RTL mutants detected |
+| BMM block dispatch | Directed mixed-row, alignment and offset tests with ASan/UBSan | 72 cases PASS |
 | FC block path | `tests/run_fc_block_test.sh`: per-tensor and per-channel, batch 1..125, duplicate rows, declined shapes | 230 cases PASS |
 | Requant formula | `tests/run_requant_golden.sh` | 12,802,912 cases equal to TFLM |
 | Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
 | Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
 
 Reports with measurements and design notes are in `reports/`; the work log is in `records/`.
+
+## Task assignment
+
+| Member | Implementation |
+| --- | --- |
+| william6008 | Shared INT8 GEMM NPU and integration, exact attention pruning, row reuse and CLS tail, BMM block dispatch, final 75 MHz integration and verification |
+| SyncMeow | CPU frontend and cache port, 75 MHz CPU, O1 elementwise paths, original 16-row FC engine and hardware requantization |
+| ivanyuchen | x86 profiling, BERT vector and scalar operator engines, exact Softmax hardware, small-copy dispatch threshold |
+
+The earlier software and AXI experiments remain available in `codex/inference-workspace`. The final runtime combines the board-validated operator hardware and BMM block dispatch described above.

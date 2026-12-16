@@ -32,12 +32,12 @@ module NPU (
     input rst_n,
     input [31:0] rs1_i,
     input [31:0] rs2_i,
-    output reg [31:0] NPU_out,
+    output [31:0] NPU_out,
     input NPU_start,
-    output reg NPU_done,
+    output NPU_done,
     input [3:0] funct3_i,
     input [31:0] funct7_i,
-    output reg [31:0] M_AXI_AWADDR,
+    output [31:0] M_AXI_AWADDR,
     output [7:0] M_AXI_AWLEN,
     output [2:0] M_AXI_AWSIZE,
     output [1:0] M_AXI_AWBURST,
@@ -46,17 +46,17 @@ module NPU (
     output [2:0] M_AXI_AWPROT,
     output [3:0] M_AXI_AWQOS,
     output [15:0] M_AXI_AWUSER,
-    output reg M_AXI_AWVALID,
+    output M_AXI_AWVALID,
     input M_AXI_AWREADY,
-    output reg [31:0] M_AXI_WDATA,
+    output [31:0] M_AXI_WDATA,
     output [3:0] M_AXI_WSTRB,
-    output reg M_AXI_WLAST,
-    output reg M_AXI_WVALID,
+    output M_AXI_WLAST,
+    output M_AXI_WVALID,
     input M_AXI_WREADY,
     input [1:0] M_AXI_BRESP,
     input M_AXI_BVALID,
     output M_AXI_BREADY,
-    output reg [31:0] M_AXI_ARADDR,
+    output [31:0] M_AXI_ARADDR,
     output [7:0] M_AXI_ARLEN,
     output [2:0] M_AXI_ARSIZE,
     output [1:0] M_AXI_ARBURST,
@@ -65,7 +65,7 @@ module NPU (
     output [2:0] M_AXI_ARPROT,
     output [3:0] M_AXI_ARQOS,
     output [15:0] M_AXI_ARUSER,
-    output reg M_AXI_ARVALID,
+    output M_AXI_ARVALID,
     input M_AXI_ARREADY,
     input [3:0] M_AXI_RID,
     input [31:0] M_AXI_RDATA,
@@ -74,6 +74,77 @@ module NPU (
     input M_AXI_RVALID,
     output M_AXI_RREADY
 );
+    // Backend_top holds funct3 and the operands until the instruction completes.
+    // Both engines share the unchanged external AXI master.
+    wire vector_selected = funct3_i == 4'd4;
+    wire scalar_selected = funct3_i == 4'd6;
+    wire gemm_start = NPU_start && !vector_selected && !scalar_selected;
+    wire scalar_done;
+    wire [31:0] scalar_result;
+    reg [31:0] gemm_NPU_out;
+    wire [31:0] vector_status;
+    assign NPU_out = scalar_selected ? scalar_result :
+                     vector_selected ? vector_status : gemm_NPU_out;
+    reg gemm_NPU_done;
+    wire vector_done;
+    assign NPU_done = scalar_selected ? scalar_done :
+                      vector_selected ? vector_done : gemm_NPU_done;
+    reg [31:0] gemm_M_AXI_ARADDR;
+    wire [31:0] vector_araddr;
+    assign M_AXI_ARADDR = vector_selected ? vector_araddr : gemm_M_AXI_ARADDR;
+    wire [7:0] gemm_M_AXI_ARLEN;
+    wire [7:0] vector_arlen;
+    assign M_AXI_ARLEN = vector_selected ? vector_arlen : gemm_M_AXI_ARLEN;
+    reg gemm_M_AXI_ARVALID;
+    wire vector_arvalid;
+    assign M_AXI_ARVALID = vector_selected ? vector_arvalid : gemm_M_AXI_ARVALID;
+    wire gemm_M_AXI_RREADY;
+    wire vector_rready;
+    assign M_AXI_RREADY = vector_selected ? vector_rready : gemm_M_AXI_RREADY;
+    reg [31:0] gemm_M_AXI_AWADDR;
+    wire [31:0] vector_awaddr;
+    assign M_AXI_AWADDR = vector_selected ? vector_awaddr : gemm_M_AXI_AWADDR;
+    wire [7:0] gemm_M_AXI_AWLEN;
+    wire [7:0] vector_awlen;
+    assign M_AXI_AWLEN = vector_selected ? vector_awlen : gemm_M_AXI_AWLEN;
+    reg gemm_M_AXI_AWVALID;
+    wire vector_awvalid;
+    assign M_AXI_AWVALID = vector_selected ? vector_awvalid : gemm_M_AXI_AWVALID;
+    reg [31:0] gemm_M_AXI_WDATA;
+    wire [31:0] vector_wdata;
+    assign M_AXI_WDATA = vector_selected ? vector_wdata : gemm_M_AXI_WDATA;
+    wire [3:0] gemm_M_AXI_WSTRB;
+    wire [3:0] vector_wstrb;
+    assign M_AXI_WSTRB = vector_selected ? vector_wstrb : gemm_M_AXI_WSTRB;
+    reg gemm_M_AXI_WVALID;
+    wire vector_wvalid;
+    assign M_AXI_WVALID = vector_selected ? vector_wvalid : gemm_M_AXI_WVALID;
+    reg gemm_M_AXI_WLAST;
+    wire vector_wlast;
+    assign M_AXI_WLAST = vector_selected ? vector_wlast : gemm_M_AXI_WLAST;
+    wire gemm_M_AXI_BREADY;
+    wire vector_bready;
+    assign M_AXI_BREADY = vector_selected ? vector_bready : gemm_M_AXI_BREADY;
+
+    bert_scalar scalar_engine (
+        .clk(clk), .rst_n(rst_n), .start(NPU_start && scalar_selected),
+        .command(funct7_i[6:0]), .rs1(rs1_i), .rs2(rs2_i),
+        .done(scalar_done), .result(scalar_result)
+    );
+
+    bert_vector vector_engine (
+        .clk(clk), .rst_n(rst_n), .start(NPU_start && vector_selected),
+        .command(funct7_i[6:0]), .rs1(rs1_i), .rs2(rs2_i),
+        .done(vector_done), .status(vector_status),
+        .araddr(vector_araddr), .arlen(vector_arlen), .arvalid(vector_arvalid),
+        .arready(M_AXI_ARREADY), .rdata(M_AXI_RDATA), .rresp(M_AXI_RRESP),
+        .rvalid(M_AXI_RVALID), .rlast(M_AXI_RLAST), .rready(vector_rready),
+        .awaddr(vector_awaddr), .awlen(vector_awlen), .awvalid(vector_awvalid),
+        .awready(M_AXI_AWREADY), .wdata(vector_wdata), .wstrb(vector_wstrb),
+        .wvalid(vector_wvalid), .wlast(vector_wlast), .wready(M_AXI_WREADY),
+        .bresp(M_AXI_BRESP), .bvalid(M_AXI_BVALID), .bready(vector_bready)
+    );
+
     localparam IDLE = 5'd0;
     localparam SCALAR = 5'd1;
     localparam A_ADDR = 5'd2;
@@ -190,7 +261,7 @@ module NPU (
     // Clear the block accumulators when a block run starts and before each
     // following B row (same points where the single-row path clears accum_r).
     wire blk_clear_acc =
-        (state_r == IDLE && NPU_start && funct3_i[2:0] == 3'd3 &&
+        (state_r == IDLE && gemm_start && funct3_i[2:0] == 3'd3 &&
          (funct7_i[3:0] == 4'd5 || funct7_i[3:0] == 4'd8)) ||
         (state_r == WRITE_RESP && M_AXI_BVALID && blk_mode_r) || rq_start;
     wire [31:0] next_read_addr =
@@ -207,8 +278,8 @@ module NPU (
     wire [8:0] safe_burst_words =
         ({2'b00, burst_words} > words_to_page) ?
         words_to_page[8:0] : burst_words;
-    assign M_AXI_ARLEN = safe_burst_words[7:0] - 8'd1;
-    assign M_AXI_AWLEN = rq_mode_r ? ob_burst[7:0] - 8'd1 :
+    assign gemm_M_AXI_ARLEN = safe_burst_words[7:0] - 8'd1;
+    assign gemm_M_AXI_AWLEN = rq_mode_r ? ob_burst[7:0] - 8'd1 :
                          blk_mode_r ? {3'd0, blk_m_r - 5'd1} : 8'd0;
     assign M_AXI_AWSIZE = 3'b010;
     assign M_AXI_ARSIZE = 3'b010;
@@ -224,34 +295,34 @@ module NPU (
     assign M_AXI_ARQOS = 4'b0000;
     assign M_AXI_AWUSER = 16'd0;
     assign M_AXI_ARUSER = 16'd0;
-    assign M_AXI_WSTRB = 4'b1111;
-    assign M_AXI_BREADY = (state_r == WRITE_RESP || state_r == OB_RESP);
-    assign M_AXI_RREADY =
+    assign gemm_M_AXI_WSTRB = 4'b1111;
+    assign gemm_M_AXI_BREADY = (state_r == WRITE_RESP || state_r == OB_RESP);
+    assign gemm_M_AXI_RREADY =
         (state_r == A_DATA || state_r == B_DATA || state_r == LA_DATA ||
          state_r == BI_DATA);
 
     always @(*) begin
-        M_AXI_AWADDR = (state_r == OB_AW) ? ob_addr_r : c_addr_r;
-        M_AXI_ARADDR = next_read_addr;
-        M_AXI_ARVALID =
+        gemm_M_AXI_AWADDR = (state_r == OB_AW) ? ob_addr_r : c_addr_r;
+        gemm_M_AXI_ARADDR = next_read_addr;
+        gemm_M_AXI_ARVALID =
             (state_r == A_ADDR || state_r == B_ADDR || state_r == LA_ADDR ||
              state_r == BI_ADDR);
         if (state_r == OB_AW || state_r == OB_RD || state_r == OB_W) begin
-            M_AXI_AWVALID = (state_r == OB_AW);
-            M_AXI_WVALID = (state_r == OB_W);
-            M_AXI_WDATA = ob_dout_r[ob_row_r[3:0]];
-            M_AXI_WLAST = ({1'b0, ob_beat_r} == ob_burst - 10'd1);
+            gemm_M_AXI_AWVALID = (state_r == OB_AW);
+            gemm_M_AXI_WVALID = (state_r == OB_W);
+            gemm_M_AXI_WDATA = ob_dout_r[ob_row_r[3:0]];
+            gemm_M_AXI_WLAST = ({1'b0, ob_beat_r} == ob_burst - 10'd1);
         end else if (state_r == WB_SEND) begin
             // Address first, then the M data beats.
-            M_AXI_AWVALID = !aw_sent_r;
-            M_AXI_WVALID = aw_sent_r && !wb_w_done_r;
-            M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];
-            M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);
+            gemm_M_AXI_AWVALID = !aw_sent_r;
+            gemm_M_AXI_WVALID = aw_sent_r && !wb_w_done_r;
+            gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];
+            gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);
         end else begin
-            M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
-            M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
-            M_AXI_WDATA = accum_r;
-            M_AXI_WLAST = 1'b1;
+            gemm_M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
+            gemm_M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
+            gemm_M_AXI_WDATA = accum_r;
+            gemm_M_AXI_WLAST = 1'b1;
         end
     end
 
@@ -379,8 +450,8 @@ module NPU (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state_r <= IDLE;
-            NPU_out <= 32'd0;
-            NPU_done <= 1'b0;
+            gemm_NPU_out <= 32'd0;
+            gemm_NPU_done <= 1'b0;
             scalar_a_r <= 0;
             scalar_b_r <= 0;
             scalar_funct7_r <= 0;
@@ -432,7 +503,7 @@ module NPU (
             ob_word_r <= 0;
             ob_beat_r <= 0;
         end else begin
-            NPU_done <= 1'b0;
+            gemm_NPU_done <= 1'b0;
             // Register each MAC stage so a BRAM read, four products, their
             // sum, and the accumulator never share one timing path.
             mac_valid_r <= 1'b0;
@@ -447,8 +518,8 @@ module NPU (
             if (product_valid_r) lane_sum_r <= lane_sum;
             if (sum_valid_r) accum_r <= accum_r + lane_sum_ext;
             case (state_r)
-                IDLE: if (NPU_start) begin
-                    NPU_out <= 0;
+                IDLE: if (gemm_start) begin
+                    gemm_NPU_out <= 0;
                     case (funct3_i[2:0])
                         3'd0: begin
                             scalar_a_r <= rs1_i;
@@ -504,7 +575,7 @@ module NPU (
                                         k_r > 16'd2048 || n_r == 0 ||
                                         n_r[1:0] != 0 || n_r > 16'd2048 ||
                                         rq_mult_r[31]) begin
-                                        NPU_out <= 32'd1;
+                                        gemm_NPU_out <= 32'd1;
                                         state_r <= DONE;
                                     end else begin
                                         blk_mode_r <= 1'b1;
@@ -530,7 +601,7 @@ module NPU (
                                         blk_m_r == 0 || blk_m_r > 5'd16 ||
                                         k_r == 0 || k_r[1:0] != 0 ||
                                         k_r > 16'd2048 || n_r == 0) begin
-                                        NPU_out <= 32'd1;
+                                        gemm_NPU_out <= 32'd1;
                                         state_r <= DONE;
                                     end else begin
                                         blk_mode_r <= 1'b1;
@@ -555,7 +626,7 @@ module NPU (
                                         c_base_r[1:0] != 0 ||
                                         k_r == 0 || k_r[1:0] != 0 ||
                                         k_r > 16'd8192 || n_r == 0) begin
-                                        NPU_out <= 32'd1;
+                                        gemm_NPU_out <= 32'd1;
                                         state_r <= DONE;
                                     end else begin
                                         blk_mode_r <= 1'b0;
@@ -574,20 +645,20 @@ module NPU (
                                     end
                                 end
                                 default: begin
-                                    NPU_out <= 32'd1;
+                                    gemm_NPU_out <= 32'd1;
                                     state_r <= DONE;
                                 end
                             endcase
                         end
                         default: begin
-                            NPU_out <= 32'd1;
+                            gemm_NPU_out <= 32'd1;
                             state_r <= DONE;
                         end
                     endcase
                 end
 
                 SCALAR: begin
-                    NPU_out <= scalar_a_r + scalar_b_r + scalar_funct7_r;
+                    gemm_NPU_out <= scalar_a_r + scalar_b_r + scalar_funct7_r;
                     state_r <= DONE;
                 end
 
@@ -683,27 +754,27 @@ module NPU (
                     end
                 end
                 WRITE_SEND: begin
-                    if (M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
-                    if (M_AXI_WVALID && M_AXI_WREADY) w_sent_r <= 1'b1;
-                    if ((aw_sent_r || (M_AXI_AWVALID && M_AXI_AWREADY)) &&
-                        (w_sent_r || (M_AXI_WVALID && M_AXI_WREADY)))
+                    if (gemm_M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
+                    if (gemm_M_AXI_WVALID && M_AXI_WREADY) w_sent_r <= 1'b1;
+                    if ((aw_sent_r || (gemm_M_AXI_AWVALID && M_AXI_AWREADY)) &&
+                        (w_sent_r || (gemm_M_AXI_WVALID && M_AXI_WREADY)))
                         state_r <= WRITE_RESP;
                 end
                 WB_SEND: begin
-                    if (M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
-                    if (M_AXI_WVALID && M_AXI_WREADY) begin
-                        if (M_AXI_WLAST) wb_w_done_r <= 1'b1;
+                    if (gemm_M_AXI_AWVALID && M_AXI_AWREADY) aw_sent_r <= 1'b1;
+                    if (gemm_M_AXI_WVALID && M_AXI_WREADY) begin
+                        if (gemm_M_AXI_WLAST) wb_w_done_r <= 1'b1;
                         else wb_idx_r <= wb_idx_r + 5'd1;
                     end
                     if (aw_sent_r &&
                         (wb_w_done_r ||
-                         (M_AXI_WVALID && M_AXI_WREADY && M_AXI_WLAST)))
+                         (gemm_M_AXI_WVALID && M_AXI_WREADY && gemm_M_AXI_WLAST)))
                         state_r <= WRITE_RESP;
                 end
                 WRITE_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
                     if (row_r + 16'd1 == n_r) begin
-                        NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?
+                        gemm_NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?
                                    32'd2 : 32'd0;
                         state_r <= DONE;
                     end else begin
@@ -732,13 +803,13 @@ module NPU (
                 OB_W: if (M_AXI_WREADY) begin
                     ob_word_r <= ob_word_r + 9'd1;
                     ob_beat_r <= ob_beat_r + 9'd1;
-                    state_r <= M_AXI_WLAST ? OB_RESP : OB_RD;
+                    state_r <= gemm_M_AXI_WLAST ? OB_RESP : OB_RD;
                 end
                 OB_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
                     if (ob_left_r == ob_burst) begin
                         if (ob_row_r + 5'd1 == blk_m_r) begin
-                            NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?
+                            gemm_NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?
                                        32'd2 : 32'd0;
                             state_r <= DONE;
                         end else begin
@@ -756,7 +827,7 @@ module NPU (
                     end
                 end
                 DONE: begin
-                    NPU_done <= 1'b1;
+                    gemm_NPU_done <= 1'b1;
                     state_r <= IDLE;
                 end
                 default: state_r <= IDLE;

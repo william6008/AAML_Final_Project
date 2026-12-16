@@ -1,68 +1,44 @@
 # AAML Final Project handoff
 
-Updated: 2026-12-11 (Asia/Taipei). The deadline is 2026-12-24 10:00: the last commit on `main` counts. The previous chronological log is in `reports/handoff_log_2026-12-10_11.md`.
+Updated 2026-12-16, Asia/Taipei.
 
-## Status
+## Validated candidate
 
-- **`main` = a3b82bf** (pushed). Board result: 5/5 public PASS. Per sample: 712,827,148 / 709,745,806 / 709,883,296 / 712,725,543 / 708,582,857 cycles. Total **3,553,764,650**, 4.56x fewer than the previous `main` (75b8332, 16.22G).
-- Timing at 75 MHz: WNS +0.136 ns, WHS +0.009 ns, all constraints met. Utilization: LUT 49.5%, BRAM 27.4%, DSP 30.0%.
-- Grading flow unchanged: `make prog && make run`, menu `t`. `Platform/sw/project.mk` is tracked.
-- **Not yet done:** a fresh-clone `make prog && make run` on the board from `main`. Everything so far ran from a working tree.
+`codex/final-submission` contains the 75 MHz BERT operator hardware, the small-copy threshold and the BMM 16-row dispatcher. It uses the original course model with an 8 MB tensor arena. Platform Makefiles match origin/main. The main branch merge and push are the next repository steps.
 
-## What is on `main`
+The clean tracked-source build of production revision `36c0b5b` completed original make prog, serial make sw_build and original make run on the Arty A7-100T. Menu b and t each passed five public inputs. Output bytes matched across both modes and the preceding 75 MHz board runs.
 
-| Step | Commit | Board, 5 samples | What it does | Evidence |
-|---|---|---:|---|---|
-| GEMM NPU + exact pruning | 75b8332 | 16.22G | 4-lane GEMV NPU for FC/BMM, Prepare-time constant-MUL proof and liveness pruning, row reuse for FC/BMM/SOFTMAX, [CLS]-only tail | `reports/handoff_log_2026-12-10_11.md`, `reports/*_2026-12-11.md` |
-| O1 elementwise | 3a0e148 | 9.18G | exact INT8 fast paths for ADD/SUB/MUL/SQDIFF/MEAN (`aaml_ew.h`) | `reports/o1_p3_elementwise_2026-12-11.md` |
-| O2-A FC block | c5b5b1f | 4.97G | NPU block mode: 16 activation rows per weight pass (64 DSP MACs); also zeroes `.sbss` | `reports/o2_p3_fc_multirow_2026-12-11.md` |
-| O2-B FC requant | 4667b2b | 3.55G | NPU adds bias, requantizes, clamps and writes INT8 rows | `reports/o2b_p3_requant_2026-12-11.md` |
+| Mode | Five-input Invoke cycles | Time at 75 MHz |
+| --- | ---: | ---: |
+| b, GEMM and BMM blocks with CPU operator kernels | 3,396,276,065 | 45.283 s |
+| t, GEMM and BMM blocks with added operator hardware | 859,576,126 | 11.461 s |
 
-`README.md` (read by the TAs) describes all optimizations, the NPU command table and the exactness argument.
+Vector errors were zero. Setup WNS was +0.136 ns and hold WHS +0.012 ns. Utilization was 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Detailed validation and source attribution are in [the final validation report](reports/final_submission_validation.md).
 
-## Where time goes now
+## Verification
 
-- Measured board profile after O1 (`reports/board_op_profile_2026-12-11.md`, 1.84G per sample): elementwise 0.48G, FC 1.20G, everything else about 0.15G.
-- O2 cut FC to an estimated 0.05-0.08G, which gives 0.711G per sample, so **elementwise (~0.48G) is now the largest part**. This is an inference from the totals, not a new profile.
-- Next step: on the board run `l` then `o` with the current image to get the per-node profile before choosing the next optimization.
+- Host GEMM emulation compared all 1,545 executed node outputs over five public inputs with zero node or logit differences.
+- BMM directed testing passed 72 cases including ASan/UBSan.
+- RTL regression passed nine seed/read-latency combinations and detected all 20 injected faults.
+- The model, fixtures, vendor TFLM source, build Tcl and constraints match the course baseline.
 
-## Candidate next steps (ranked by expected gain)
+## Local artifacts
 
-1. **Elementwise, about 0.48G per sample.** The arithmetic path runs at 56-69 cycles per element and the LUT path at about 16.
-   - Ideas: 2D LUTs or tighter loops (O1 report, about 0.25-0.3G); MEAN with word loads; fusing elementwise chains such as LayerNorm.
-   - Every change must stay exact for any input. Verify with `x86_sw/tools/run_ew_verify.sh` and `--ew-ab 5`.
-2. **BATCH_MATMUL** still uses the single-row GEMV path. Measure its share first.
-   - William's `codex/npu-burst-results` (also merged into `codex/gemm-workspace`, not on `main`) buffers single-row results into AXI bursts. It is RTL-only: idealized -0.6% at N=512.
-   - It touches the same `NPU.v` regions as O2, so expect conflicts. Port it only if the board profile shows BMM result writes matter.
-3. **Clock.** The CPU limits Fmax to about 77 MHz, so 80 MHz needs CPU timing work. The current slack is thin: worst path is async-reset recovery into the replicated NPU `a_offset_r` flops, +0.136 ns. If RTL grows, take those replicas off the async reset first.
+The working project is `/home/william6008/NYCU_CS/Accelerator_Architectures_for_Machine_Learning/AAML-2026-Project` on WSL ext4.
 
-## How to verify a change (cheapest first)
+- `Platform/build/final-clean/Platform/build/` holds the clean-source bitstream, firmware, full make prog log and make run UART log.
+- `Platform/build/final-validation/` holds the first BMM board comparison, host A/B logs and RTL regression logs.
+- `Platform/build/clock-75/Platform/build/` holds the 75 MHz baseline before BMM dispatch.
+- `.git/aaml-build-backups/` holds earlier artifacts and compressed reports from the retired worktrees.
 
-1. **x86 bit-exactness.**
-   - `make -C x86_sw GEMM_EMULATE=1 -j6`, then `cd x86_sw && ./build-gemm-emulate/main --ew-ab 5`.
-   - It compares every node against the reference with all fast paths and GEMM turned off. It must print `0 differ`.
-   - `x86_sw` overlays `Platform/sw/tflm_patches` first and then its own `x86_sw/tflm_patches`.
-2. **Host unit tests.** `tests/run_fc_block_test.sh`, `tests/run_requant_golden.sh`, `x86_sw/tools/run_ew_verify.sh`.
-3. **RTL.** `tests/run_npu_block.sh`: the old single-row TB plus the block/requant TB, 3 seeds x 3 read latencies, then 20 mutants. Takes about 10 min.
-4. **NPU timing alone.** Run from a scratch directory: `vivado -mode batch -source <repo>/tests/ooc_npu.tcl -tclargs <outdir>`. Takes about 8 min.
-5. **Full build.** `cd Platform/build/hw && vivado -mode batch -source ../../hw/build_SoC.tcl` (what `make prog` runs, without programming).
-   - Afterwards, revert Vivado's `value_permission` rewrites in the four BD `.xci` files unless the clock really changed.
-   - Keep their mtimes older than `build/out.bit`, or `make prog` resynthesizes.
-6. **Board** (a person runs it). `make prog && make run`, menu `t`. One BERT sample takes about 10 s now.
+## Reproduction
 
-## Gotchas
+Put the course SiFive GCC 10.1 toolchain and Vivado 2024.1 on PATH. From Platform, run make prog followed by make run with serial make execution. Choose t for public verification and cycles. Choose b for the same-firmware GEMM plus CPU comparison. Choose l then o for the per-operator profile.
 
-- Build only with the course SiFive GCC 10.1 `riscv64-unknown-elf`. `/opt/riscv` GCC 16 images hang after `!@#`.
-- crt0 clears only `[__bss_start, __bss_end)`. `linker.ld` now puts `.sbss` / `.scommon` inside it. Before that fix, small statics held garbage: the O1 fast path was silently disabled, and printf printed garbage.
-- Globals with vtables are not constructed by this runtime. Use function-local statics or placement new.
-- `make kill_server` needs `killall` (psmisc). If the upload hangs after `SYNC`, check `pgrep -a "vivado|hw_server"`.
-- If Vivado reports no `hw_axi`, the FPGA reverted (for example to the flash image). Reprogram `build/out.bit`.
-- The bootloader does not invalidate the D-cache. After a software change, use `make prog && make run`.
-- `funct7` in `cfu_op*` is spliced into inline asm and must be a literal.
+PLATFORM_CLOCK_HZ is 75000000 in the tracked header. project.mk selects bert_medium_int8.tflite, bert_stream_fe and an 8 MB arena. The bootloader requires FPGA programming before changing software to establish the expected cache state.
 
-## Before 2026-12-24
+If upload waits after opening the UART without SYNC, the physical RESET step requires user operation. Stop the automation at that point and tell the user to start the UART listener and press the red RESET button.
 
-- [ ] Fresh clone of `main`, then `make prog && make run`, then `t` on the board (5/5 PASS).
-- [ ] Final `main` commit before 10:00. Make the repo public afterwards, or the team scores 0.
-- [ ] 5-minute presentation at 10:10: each member presents their own part.
-- [ ] Keep `README.md` in sync with whatever is merged, especially any Prepare-time preprocessing.
+## Next steps
+
+Review the recorded candidate diff, fetch the latest origin/main, merge the validated candidate and push main. Confirm the remote main commit and the tracked grading configuration. The deadline is 2026-12-24 10:00. Repository link and slides are submitted to E3, and repository visibility changes to public after that deadline according to the course specification.
