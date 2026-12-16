@@ -41,11 +41,13 @@ inline MatrixCache& matrix_cache() {
 // Runtime switches (x86 A/B checks). Kept in a 32-byte .bss object.
 struct Control {
   uint32_t disabled;        // every GEMM path returns nullptr (reference)
-  uint32_t block_disabled;  // FC block mode off; per-row DotRows only
-  uint32_t block_calls;     // DotRowsBlock commands issued
+  uint32_t block_disabled;  // block mode off; per-row DotRows only
+  uint32_t block_calls;     // FC DotRowsBlock commands issued
   uint32_t requant_disabled;  // FC block mode keeps the CPU requant
   uint32_t requant_calls;     // DotRowsBlockRequant commands issued
-  uint32_t pad[3];
+  uint32_t bmm_block_disabled;  // BMM block mode off; per-row DotRows only
+  uint32_t bmm_block_calls;     // BMM DotRowsBlock commands issued
+  uint32_t pad[1];
 };
 
 inline Control& control() {
@@ -242,7 +244,8 @@ inline void BlockPrepareMatrix(const int8_t* b, int cols, int depth) {
 // Caller checked BlockSupported. Returns nullptr if the NPU reports an error.
 inline const int32_t* DotRowsBlock(const int8_t* a, int a_stride, int m,
                                    const int8_t* b, int cols, int depth,
-                                   int a_offset, int b_offset) {
+                                   int a_offset, int b_offset,
+                                   int source = 1) {
 #if !defined(AAML_GEMM_EMULATE) && !defined(__riscv)
   (void)a; (void)a_stride; (void)m; (void)b; (void)cols; (void)depth;
   (void)a_offset; (void)b_offset;
@@ -252,7 +255,8 @@ inline const int32_t* DotRowsBlock(const int8_t* a, int a_stride, int m,
   if (m <= 0 || m > kBlockRows) return nullptr;
   const bool prof = g_aaml_op_profile.enabled;
   const uint64_t prof_t0 = prof ? aaml_prof_now() : 0;
-  ++control().block_calls;
+  if (source == 2) ++control().bmm_block_calls;
+  else ++control().block_calls;
 #if defined(AAML_GEMM_EMULATE)
   for (int c = 0; c < cols; ++c) {
     for (int r = 0; r < m; ++r) {
@@ -298,14 +302,16 @@ inline const int32_t* DotRowsBlock(const int8_t* a, int a_stride, int m,
 #endif
   if (prof) {
     const uint64_t prof_t3 = aaml_prof_now();
-    g_aaml_op_profile.gemm_prep_cycles[1] += prof_t1 - prof_t0;
-    g_aaml_op_profile.gemm_npu_cycles[1] += prof_t2 - prof_t1;
-    g_aaml_op_profile.gemm_post_cycles[1] += prof_t3 - prof_t2;
-    g_aaml_op_profile.gemm_matrix_bytes[1] += (uint64_t)cols * depth;
-    ++g_aaml_op_profile.gemm_calls[1];
+    const int prof_src = source == 2 ? 2 : 1;
+    g_aaml_op_profile.gemm_prep_cycles[prof_src] += prof_t1 - prof_t0;
+    g_aaml_op_profile.gemm_npu_cycles[prof_src] += prof_t2 - prof_t1;
+    g_aaml_op_profile.gemm_post_cycles[prof_src] += prof_t3 - prof_t2;
+    g_aaml_op_profile.gemm_matrix_bytes[prof_src] += (uint64_t)cols * depth;
+    ++g_aaml_op_profile.gemm_calls[prof_src];
   }
   ++profile().commands;
-  ++profile().fully_connected;
+  if (source == 2) ++profile().batch_matmul;
+  else ++profile().fully_connected;
   return result;
 #endif
 }
