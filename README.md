@@ -43,7 +43,7 @@ Both modes produced identical output bytes and zero vector errors. The same-cloc
 
 The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final validation report records the build and UART evidence.
 
-See [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
+See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
 
 ## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
