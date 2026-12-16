@@ -80,7 +80,7 @@ Both runs reported zero vector errors. Their output bytes matched each other and
 
 The clean build met all timing constraints at 75 MHz with WNS +0.136 ns, WHS +0.012 ns and pulse-width slack +0.206 ns. Utilization was 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs.
 
-This validates a clean tracked-source snapshot. The remaining repository step is to merge the candidate into main and push the resulting commit.
+This validates a clean tracked-source snapshot. Main merge `6880a33` contains the same production files. Subsequent documentation updates record the completed integration and contribution report.
 
 Local evidence is in `Platform/build/final-clean/Platform/build/`. `prog.log` records make prog, `sw-serial.log` records the serial firmware build, `board-console.log` records make run and UART, and `reports/` contains timing and utilization reports.
 

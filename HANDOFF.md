@@ -1,10 +1,10 @@
 # AAML Final Project handoff
 
-Updated 2026-12-16, Asia/Taipei.
+Updated 2026-12-17, Asia/Taipei.
 
-## Validated candidate
+## Validated main branch
 
-`codex/final-submission` contains the 75 MHz BERT operator hardware, the small-copy threshold and the BMM 16-row dispatcher. It uses the original course model with an 8 MB tensor arena. Platform Makefiles match origin/main. The main branch merge and push are the next repository steps.
+`main`, merged at `6880a33`, contains the 75 MHz BERT operator hardware, the small-copy threshold and the BMM 16-row dispatcher. It uses the original course model with an 8 MB tensor arena. Platform Makefiles match origin/main. The production files match the clean-source board validation at `36c0b5b`.
 
 The clean tracked-source build of production revision `36c0b5b` completed original make prog, serial make sw_build and original make run on the Arty A7-100T. Menu b and t each passed five public inputs. Output bytes matched across both modes and the preceding 75 MHz board runs.
 
@@ -39,6 +39,6 @@ PLATFORM_CLOCK_HZ is 75000000 in the tracked header. project.mk selects bert_med
 
 If upload waits after opening the UART without SYNC, the physical RESET step requires user operation. Stop the automation at that point and tell the user to start the UART listener and press the red RESET button.
 
-## Next steps
+## Submission
 
-Review the recorded candidate diff, fetch the latest origin/main, merge the validated candidate and push main. Confirm the remote main commit and the tracked grading configuration. The deadline is 2026-12-24 10:00. Repository link and slides are submitted to E3, and repository visibility changes to public after that deadline according to the course specification.
+The optimization and contribution report is [available here](reports/final_optimization_report_2026-12-17.md). The deadline is 2026-12-24 10:00. Repository link and slides are submitted to E3, and repository visibility changes to public after that deadline according to the course specification.

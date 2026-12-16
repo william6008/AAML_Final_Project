@@ -1,6 +1,6 @@
 # AAML Final Project 最終優化與分工報告
 
-更新日期為 2026-12-17。執行平台是 Arty A7-100T、TinyRISC-V RV32IM、TensorFlow Lite Micro，模型為課程原版 BERT-Medium INT8，sequence length 125，輸出兩個分類分數。最終版本採用 75 MHz、8 MB tensor arena，五筆公開測資完整 Invoke 合計 **859,576,126 cycles，11.461 秒**，平均每筆約 **2.292 秒**，五筆 golden 全部通過。
+更新日期為 2026-12-17。最終實作已於 `6880a33` 合併到 `main`。執行平台是 Arty A7-100T、TinyRISC-V RV32IM、TensorFlow Lite Micro，模型為課程原版 BERT-Medium INT8，sequence length 125，輸出兩個分類分數。最終版本採用 75 MHz、8 MB tensor arena，五筆公開測資完整 Invoke 合計 **859,576,126 cycles，11.461 秒**，平均每筆約 **2.292 秒**，五筆 golden 全部通過。
 
 本報告以 Git 作者、實作 commit、逐項實驗報告及最終板測為依據。姓名沿用 repository 的帳號。正式程式碼的驗證快照為 `36c0b5b`，後續提交更新報告與交接文件。原始量測與建置方式記錄在 [最終驗證紀錄](final_submission_validation.md)。
 
