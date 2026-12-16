@@ -1,13 +1,14 @@
 # Final Project: BERT-Medium INT8 Accelerator
 
-BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, Arty A7-100T) with TensorFlow Lite Micro. The work has three parts:
-- a custom NPU for FULLY_CONNECTED and BATCH_MATMUL;
-- exact software fast paths for the INT8 elementwise operators;
+BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, Arty A7-100T) with TensorFlow Lite Micro. The implementation combines the following work.
+
+- a custom NPU for FULLY_CONNECTED and BATCH_MATMUL, plus 15 added operator paths
+- exact software fast paths for the INT8 elementwise operators
 - exact Prepare-time and runtime pruning.
 
 The grading flow is unchanged: `make prog && make run`, then menu `t`.
 
-## BERT operator hardware branch
+## BERT operator hardware
 
 The model has 358 nodes and 17 operator types. The existing GEMM NPU handles
 FULLY_CONNECTED and BATCH_MATMUL. The added engines serve these model paths:
@@ -31,22 +32,18 @@ are available through `tests/run_bert_op_hardware.sh`.
 
 ### Arty A7 results
 
-Five public inputs were measured using the full `Invoke()` interval.
+The final candidate runs the original `bert_medium_int8.tflite` model at 75 MHz. The complete Invoke interval was measured over five public inputs.
 
-| Mode | Clock | Total cycles | Total time |
-|---|---:|---:|---:|
-| Original project | 75 MHz | 3,558,840,704 | 47.451 s |
-| Same new firmware, existing GEMM only (menu `b`) | 70 MHz | 3,530,573,219 | 50.437 s |
-| Existing GEMM and all added paths (menu `t`) | 70 MHz | 1,013,403,756 | 14.477 s |
+| Mode | Clock | Total cycles | Total time | Golden tests |
+| --- | ---: | ---: | ---: | --- |
+| Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,396,276,065 | 45.283 s | 5/5 PASS |
+| GEMM, BMM blocks and added operator hardware, menu `t` | 75 MHz | 859,576,126 | 11.461 s | 5/5 PASS |
 
-The same-clock comparison gives **3.48×** faster inference.
-Wall time is **3.28×** faster
-than the original 75 MHz project. Both modes passed all five golden tests
-and produced byte-identical output. The board counters confirmed execution
-of all 15 added paths with zero AXI errors. The integrated 70 MHz design
-met post-route timing with WNS +0.194 ns and WHS
-+0.009 ns. Whole-design utilization was 33,348 LUTs,
-31,262 registers, 38 BRAM tiles and 98 DSPs.
+Both modes produced identical output bytes and zero vector errors. The same-clock comparison gives 3.95x faster Invoke. Before BMM block dispatch, the 75 MHz operator-hardware candidate took 1,028,690,560 cycles and 13.715 s. The BMM integration reduced its cycles by about 16.4%.
+
+The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final validation report records the build and UART evidence.
+
+See [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
 
 ## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
@@ -99,7 +96,7 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
 ### BATCH_MATMUL on the NPU
-`reference/batch_matmul.h` uses the single-row GEMV command (one vector against N rows). An output row is reused only after a byte-exact comparison of its input vector. The SOFTMAX row reuse works the same way.
+`reference/batch_matmul.h` groups up to 16 eligible INT8 query rows into the existing block command, sharing one weight pass. The CPU applies the original TFLM requantization to the returned INT32 accumulators. Runtime checks cover depth, offsets, alignment and stride. Unsupported inputs use the single-row path, and a failed block command falls back to that path. Input rows are reused after a byte-exact comparison. The BMM dispatcher originates from `a8ff8ad`, integrated in `36c0b5b`.
 
 ### INT8 elementwise fast paths (O1)
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
@@ -144,9 +141,11 @@ The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error respon
 Run from `Platform/`, using the course toolchain (SiFive GCC 10.1 `riscv64-unknown-elf`). `Platform/sw/project.mk` is tracked on purpose: it selects `bert_medium_int8.tflite`, `bert_stream_fe` and the 8 MB tensor arena.
 
 ```bash
-make prog
-make run      # menu: t = inference on the public samples (PASS/FAIL + cycles)
+make prog && make run
+# Choose t for the five public samples and Invoke cycles.
 ```
+
+Use a serial build with the course GCC 10.1 toolchain on PATH. The generated model header is consumed during the first build.
 
 On the board, `l` then `o` prints a per-node cycle profile for one sample.
 
@@ -156,9 +155,20 @@ On the board, `l` then `o` prints a per-node cycle profile for one sample.
 |---|---|---|
 | Whole model, every node | x86 `GEMM_EMULATE=1` build, `./build-gemm-emulate/main --ew-ab 5`: reference kernels vs. all fast paths | 1545 node outputs and logits byte-identical |
 | NPU RTL | `tests/run_npu_block.sh` (iverilog): random AXI backpressure and latency, AXI stability checks, SLVERR, whole-memory compare against a golden model | 9/9 runs, 20/20 RTL mutants detected |
+| BMM block dispatch | Directed mixed-row, alignment and offset tests with ASan/UBSan | 72 cases PASS |
 | FC block path | `tests/run_fc_block_test.sh`: per-tensor and per-channel, batch 1..125, duplicate rows, declined shapes | 230 cases PASS |
 | Requant formula | `tests/run_requant_golden.sh` | 12,802,912 cases equal to TFLM |
 | Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
 | Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
 
 Reports with measurements and design notes are in `reports/`; the work log is in `records/`.
+
+## Task assignment
+
+| Member | Implementation |
+| --- | --- |
+| william6008 | Shared INT8 GEMM NPU and integration, exact attention pruning, row reuse and CLS tail, BMM block dispatch, final 75 MHz integration and verification |
+| SyncMeow | CPU frontend and cache port, 75 MHz CPU, O1 elementwise paths, original 16-row FC engine and hardware requantization |
+| ivanyuchen | x86 profiling, BERT vector and scalar operator engines, exact Softmax hardware, small-copy dispatch threshold |
+
+The earlier software and AXI experiments remain available in `codex/inference-workspace`. The final runtime combines the board-validated operator hardware and BMM block dispatch described above.
