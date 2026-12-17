@@ -32,16 +32,16 @@ are available through `tests/run_bert_op_hardware.sh`.
 
 ### Arty A7 results
 
-The final candidate runs the original `bert_medium_int8.tflite` model at 75 MHz. The complete Invoke interval was measured over five public inputs.
+The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. The complete Invoke interval was measured over five public inputs.
 
 | Mode | Clock | Total cycles | Total time | Golden tests |
 | --- | ---: | ---: | ---: | --- |
-| Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,396,276,065 | 45.283 s | 5/5 PASS |
-| GEMM, BMM blocks and added operator hardware, menu `t` | 75 MHz | 859,576,126 | 11.461 s | 5/5 PASS |
+| Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,375,713,071 | 45.009 s | 5/5 PASS |
+| GEMM, BMM blocks and added operator hardware, menu `t` | 75 MHz | 828,455,379 | 11.046 s | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The same-clock comparison gives 3.95x faster Invoke. Before BMM block dispatch, the 75 MHz operator-hardware candidate took 1,028,690,560 cycles and 13.715 s. The BMM integration reduced its cycles by about 16.4%.
+Both modes produced identical output bytes and zero vector errors. The t result is the median of three board runs. The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
-The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final validation report records the build and UART evidence.
+The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
 
 See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
 
@@ -128,7 +128,7 @@ R-type CUSTOM-0, `funct3 = 3`; `funct7` selects the command (decoded on `funct7[
 | 7 | bias base | INT8 output base | bias and output |
 | 8 | - | - | run block + requant: INT8 `Y[m][n]` at `out + m*N + n`, N%4 == 0, N <= 2048 |
 
-The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error response. On any non-zero status the software falls back to the CPU path. Coherence is handled in software: `cbo_clean` of data the NPU reads and of the output range, then `fence`, then the command, then `cbo_invalidate` of the output range.
+The return value is 0 for OK, 1 for invalid arguments, 2 for an AXI error response. On any non-zero status the software falls back to the CPU path. Coherence is handled in software with source and output cache clean, a fence before the NPU command, and output invalidation. GEMM skips source clean for matrix and bias spans whose complete cache lines lie in the linked read-only section. Writable spans and section boundaries use the regular cache maintenance.
 
 ## Hardware and platform changes
 

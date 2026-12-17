@@ -1,17 +1,17 @@
 # AAML Final Project handoff
 
-Updated 2026-12-17, Asia/Taipei.
+Updated 2026-12-18, Asia/Taipei.
 
 ## Validated main branch
 
-`main`, merged at `6880a33`, contains the 75 MHz BERT operator hardware, the small-copy threshold and the BMM 16-row dispatcher. It uses the original course model with an 8 MB tensor arena. Platform Makefiles match origin/main. The production files match the clean-source board validation at `36c0b5b`.
+The submission includes the 75 MHz BERT operator hardware, small-copy threshold, BMM 16-row dispatcher, and read-only GEMM cache clean optimization from `70530a7`. It uses the original course model and an 8 MB tensor arena. The final cache update changes GEMM software and shares the routed bitstream from the clean-source board validation at `36c0b5b`.
 
-The clean tracked-source build of production revision `36c0b5b` completed original make prog, serial make sw_build and original make run on the Arty A7-100T. Menu b and t each passed five public inputs. Output bytes matched across both modes and the preceding 75 MHz board runs.
+The clean tracked-source build of production revision `36c0b5b` completed original make prog, serial make sw_build and original make run on the Arty A7-100T. Menu b and t each passed five public inputs. The final cache update was built serially and run with the original uploader. Its b run and all three t runs matched the clean-source logits byte for byte.
 
 | Mode | Five-input Invoke cycles | Time at 75 MHz |
 | --- | ---: | ---: |
-| b, GEMM and BMM blocks with CPU operator kernels | 3,396,276,065 | 45.283 s |
-| t, GEMM and BMM blocks with added operator hardware | 859,576,126 | 11.461 s |
+| b, GEMM and BMM blocks with CPU operator kernels | 3,375,713,071 | 45.009 s |
+| t, GEMM and BMM blocks with added operator hardware, median of three | 828,455,379 | 11.046 s |
 
 Vector errors were zero. Setup WNS was +0.136 ns and hold WHS +0.012 ns. Utilization was 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Detailed validation and source attribution are in [the final validation report](reports/final_submission_validation.md).
 
@@ -28,6 +28,7 @@ The working project is `/home/william6008/NYCU_CS/Accelerator_Architectures_for_
 
 - `Platform/build/final-clean/Platform/build/` holds the clean-source bitstream, firmware, full make prog log and make run UART log.
 - `Platform/build/final-validation/` holds the first BMM board comparison, host A/B logs and RTL regression logs.
+- `Platform/build/cache-integration/` holds the final serial build, programming, UART and profile logs.
 - `Platform/build/clock-75/Platform/build/` holds the 75 MHz baseline before BMM dispatch.
 - `.git/aaml-build-backups/` holds earlier artifacts and compressed reports from the retired worktrees.
 

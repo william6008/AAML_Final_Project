@@ -1,14 +1,14 @@
 # AAML Final Project 最終優化與分工報告
 
-更新日期為 2026-12-17。最終實作已於 `6880a33` 合併到 `main`。執行平台是 Arty A7-100T、TinyRISC-V RV32IM、TensorFlow Lite Micro，模型為課程原版 BERT-Medium INT8，sequence length 125，輸出兩個分類分數。最終版本採用 75 MHz、8 MB tensor arena，五筆公開測資完整 Invoke 合計 **859,576,126 cycles，11.461 秒**，平均每筆約 **2.292 秒**，五筆 golden 全部通過。
+更新日期為 2026-12-18。`6880a33` 整合 75 MHz 算子硬體與 BMM，最後再納入 `70530a7` 的唯讀 GEMM cache clean 優化。執行平台是 Arty A7-100T、TinyRISC-V RV32IM、TensorFlow Lite Micro，模型為課程原版 BERT-Medium INT8，sequence length 125，輸出兩個分類分數。最終版本採用 75 MHz、8 MB tensor arena，五筆公開測資的 Invoke 總耗時以三輪中位數計，為 **828,455,379 cycles，11.046 秒**，平均每筆約 **2.209 秒**，三輪各五筆 golden 全部通過。
 
-本報告以 Git 作者、實作 commit、逐項實驗報告及最終板測為依據。姓名沿用 repository 的帳號。正式程式碼的驗證快照為 `36c0b5b`，後續提交更新報告與交接文件。原始量測與建置方式記錄在 [最終驗證紀錄](final_submission_validation.md)。
+本報告以 Git 作者、實作 commit、逐項實驗報告及最終板測為依據。姓名沿用 repository 的帳號。`36c0b5b` 完成乾淨建置與板測，`70530a7` 沿用同一份 75 MHz bitstream 完成最後的韌體板測。原始量測與建置方式記錄在 [最終驗證紀錄](final_submission_validation.md)。
 
 ## 1. 每個人的實際分工
 
 | 成員 | 最終版本內的主要工作 | 實作依據 |
 | --- | --- | --- |
-| william6008／William，使用 Codex 協作 | FC／BMM 共用 INT8 GEMM NPU、BRAM 與 MAC pipeline、常數 attention 剪枝、FC／BMM／SOFTMAX 相同列重用、最後 CLS tail 縮列、BMM 16-row 軟體派送、75 MHz 最終整合與驗證 | `96895b4`、`75ab586`、`36a5b89`、`77817c7`、`e23f743`、`b567f23`、`404270f`、`ca4b163`、`fc9e11e`、`a8ff8ad`、`36c0b5b`、`ba74379` |
+| william6008／William，使用 Codex 協作 | FC／BMM 共用 INT8 GEMM NPU、BRAM 與 MAC pipeline、常數 attention 剪枝、FC／BMM／SOFTMAX 相同列重用、最後 CLS tail 縮列、BMM 16-row 軟體派送、唯讀 GEMM cache clean、75 MHz 最終整合與驗證 | `96895b4`、`75ab586`、`36a5b89`、`77817c7`、`e23f743`、`b567f23`、`404270f`、`ca4b163`、`fc9e11e`、`a8ff8ad`、`36c0b5b`、`ba74379`、`e0c424b`、`70530a7` |
 | SyncMeow | CPU frontend／pipeline／cache 移植與 75 MHz CPU、GCC 10 建置與早期板測、O1 elementwise 快路徑、原始 16-row FC 硬體、bias／requant／clamp 硬體化、BSS 初始化修正 | `02597e3`、`82a169f`、`3a0e148`、`c5b5b1f`、`4667b2b` |
 | ivanyuchen | x86 TSC 與算子 profiler、15 條新增算子硬體路徑及 TFLM 串接、Softmax 定點硬體、小型 RESHAPE 由 CPU 複製的門檻 | `bf027c1`、`25883ed`、`d05c8f7`，整合提交為 `0e33318`、`fdfeccf` |
 
@@ -33,6 +33,10 @@ BMM 和 Softmax 將輸入列與第 0 列逐 byte 比較，FC 與相鄰列逐 byt
 把符合 depth、offset、alignment 和 stride 條件的 query 列分組，每組最多 16 列，共用一次矩陣讀取。CPU 仍用原本的 TFLM 算式重新量化 INT32 結果，相同列重用與單列 fallback 繼續生效。
 
 75 MHz、原模型的整合前五筆加速推論為 **1,028,690,560 cycles／13.715 秒**。加入 BMM dispatch 後，乾淨建置重測為 **859,576,126 cycles／11.461 秒**，cycles 減少 **16.44%**。單筆 profile 中，BMM GEMM 命令從 **2,321 降至 449**，對應 matrix bytes 從 **18,629,632 降至 3,653,632**。profile 有額外 counter 開銷，因此另列於完整 Invoke 延遲之外。[最終驗證](final_submission_validation.md)
+
+### 唯讀矩陣與 bias 的 cache clean
+
+當完整的 cache line 落在連結器的 `.rodata` 範圍內，GEMM 可略過該來源的 clean。可寫 buffer 與跨區段邊界照常清除，fence 及輸出的 clean／invalidate 照原有流程。最終板測的 t 中位數由 **859,576,126 降至 828,455,379 cycles**，減少 **3.62%**。三輪 logits 都與上一版逐位元組一致。[實作與量測](gemm_readonly_clean.md)
 
 ### 最終整合與時脈恢復
 
@@ -81,7 +85,7 @@ ADD／SUB／SQUARED_DIFFERENCE 對各 INT8 operand 建立 256-entry rescale 表�
 
 ivanyuchen 另實作 graph rewrite，證明六個 attention block 的 score 依賴可消除後，折疊 QK、共用 attention 列，並縮減 CLS tail。host 模型節點由 **358 降至 311**，五筆測試輸出一致，TSC ticks 減少約 **32.7%**。同時研究 BMM 精確零值略過與 Softmax 指數快取。[Reduce Compute 紀錄](https://github.com/william6008/AAML_Final_Project/blob/0cd5754/x86_sw_reduce_compute/REDUCE_COMPUTE.md)
 
-`bert-op-hardware` 的選配 reduced model 也記錄了 70 MHz 板測 **12.542 秒**。這項研究使用改寫後的模型圖。最終繳交設定選用課程原版模型，成效表以其實際跑出的 **11.461 秒**為準。[選配模型板測](https://github.com/william6008/AAML_Final_Project/blob/d05c8f7/README.md#reduce-compute-on-the-fpga)
+`bert-op-hardware` 的選配 reduced model 也記錄了 70 MHz 板測 **12.542 秒**。這項研究使用改寫後的模型圖。最終繳交設定選用課程原版模型，成效表以原版模型三輪板測的 **11.046 秒**中位數為準。[選配模型板測](https://github.com/william6008/AAML_Final_Project/blob/d05c8f7/README.md#reduce-compute-on-the-fpga)
 
 ## 5. 歷史實驗的保留位置
 
@@ -92,7 +96,7 @@ William 的 `codex/inference-workspace` 保留了完整實驗史。下表記錄�
 | ADD／MUL／SQDIFF／SUB pair LUT 與 broadcast 擴充 | 四類完整表累積約 8.5 MiB，host 精確比對通過 | 原始實驗保留於整合分支，最終 elementwise 使用 O1 與新增算子硬體 |
 | 零 cutoff 的 Softmax ties 計數 | 五筆 host Softmax median ticks 約減少 92.7% | 最終 Softmax 使用 ivanyuchen 的硬體路徑 |
 | Packed INT8 MEAN | 四列 RV32 微基準少 32.2% guest instructions | 最終 MEAN 使用算子硬體與原有 CPU fallback |
-| 唯讀 GEMM cache clean guard | 模型地址分析可省約 350 萬次 clean，完成 QEMU guard 測試 | 此 guard 保留於實驗分支 |
+| 唯讀 GEMM cache clean guard | 模型地址分析可省約 350 萬次 clean，完成 QEMU guard 測試 | 最終版本採用，已通過 75 MHz 板測 |
 | FC 連續寫回、read-ahead、兩列權重 burst | RTL 固定延遲案例約少 5.45% FC command cycles | 此組 RTL 保留於實驗分支 |
 | 擴大 FC／BMM 相同列搜尋、AW priming | 省下的命令或 cycles 有限 | 實驗紀錄與來源 commit 保留於整合分支 |
 
@@ -113,17 +117,19 @@ William 的 `codex/inference-workspace` 保留了完整實驗史。下表記錄�
 | 加入 SyncMeow O2-B | 75 MHz | 3,553,764,650 | 47.383 秒 |
 | 加入 ivanyuchen 算子硬體的原始板測 | 70 MHz | 1,013,403,756 | 14.477 秒 |
 | 算子硬體恢復 75 MHz，加入 BMM 前 | 75 MHz | 1,028,690,560 | 13.715 秒 |
-| 最終 BMM 整合，乾淨建置重測 | 75 MHz | **859,576,126** | **11.461 秒** |
+| BMM 整合，乾淨建置重測 | 75 MHz | 859,576,126 | 11.461 秒 |
+| 加入唯讀 GEMM cache clean，三輪板測中位數 | 75 MHz | **828,455,379** | **11.046 秒** |
 
 課程純軟體數字來自公開頁面，團隊歷史階段數字來自保存的板測紀錄。最終版本在本輪重新完成乾淨建置與板測。[課程參考輸出](https://nycu-caslab.github.io/AAML2026/project/final_project.html#golden-test)
 
 | 比較基準 | 最終成效 |
 | --- | --- |
-| 課程公布純軟體參考，65 MHz | 基準 cycles 為最終的 **306.16 倍**，時間約加速 **353.26 倍**，耗時由約 67 分 29 秒降到 11.461 秒 |
-| 團隊第一個完整 75 MHz GEMM／剪枝版 | 時間約加速 **18.87 倍**，cycles 減少約 **94.70%** |
-| O2-B 的 75 MHz 歷史板測 | 時間約加速 **4.13 倍**，cycles 減少約 **75.81%** |
-| 同一個最終 75 MHz 韌體的 b／t 模式 | b 為 45.283 秒，t 為 11.461 秒，新增算子硬體帶來約 **3.95 倍**時間加速 |
+| 課程公布純軟體參考，65 MHz | 基準 cycles 為最終的 **317.66 倍**，時間約加速 **366.54 倍**，耗時由約 67 分 29 秒降到 11.046 秒 |
+| 團隊第一個完整 75 MHz GEMM／剪枝版 | 時間約加速 **19.58 倍**，cycles 減少約 **94.89%** |
+| O2-B 的 75 MHz 歷史板測 | 時間約加速 **4.29 倍**，cycles 減少約 **76.69%** |
+| 同一個最終 75 MHz 韌體的 b／t 模式 | b 為 45.009 秒，t 中位數為 11.046 秒，新增算子硬體帶來約 **4.07 倍**時間加速 |
 | 75 MHz 算子硬體版加入 BMM dispatch 前後 | Cycles 減少約 **16.44%** |
+| BMM 版再加入唯讀 GEMM cache clean | Cycles 減少約 **3.62%** |
 
 65 MHz 純軟體與 75 MHz 最終版本的時間倍率同時包含演算法、軟體、硬體與時脈改動。相同時脈的團隊階段比較及同韌體 b／t 比較，提供另外兩個可核對的依據。所有倍率均由上述累積版本計算。
 
@@ -146,10 +152,10 @@ Host A/B 的兩邊共享既有 Prepare 剪枝。新增 BMM dispatch 的算術正
 
 ## 7. 最後的耗時分布
 
-最終乾淨建置對 public sample 1 的 profile，FC 約占 **41.0%**，BMM **27.7%**，ADD **9.6%**，MUL **6.9%**，Softmax **3.1%**。BMM dispatch 已大幅降低 NPU 命令與矩陣讀取成本，FC 成為最大的單一算子成本。這些百分比包含 profile instrumentation，其完整明細位於最終驗證報告。
+最終版本的 public sample 1 profile，FC 約占 **38.7%**，BMM **28.8%**，ADD **10.0%**，MUL **7.2%**，Softmax **3.2%**。BMM dispatch 已大幅降低 NPU 命令與矩陣讀取成本，FC 成為最大的單一算子成本。這些百分比包含 profile instrumentation，其完整明細位於最終驗證報告。
 
 ## 8. 重現方式與版本依據
 
 在 WSL 使用課程 SiFive GCC 10.1 與 Vivado 2024.1，從 Platform 目錄單工執行原版 make prog，接著執行原版 make run，進入選單後按 t。選單 b 可量測同韌體的 GEMM／BMM block 搭配 CPU 算子版本，l 接 o 可列出單筆 profile。模型設定由追蹤的 project.mk 指定。
 
-乾淨建置實際使用原專案 Platform/build 內的追蹤檔快照，起始 build 目錄為空。驗證後的正式程式碼與 production revision `36c0b5b` 一致，後續報告提交以 Git 歷史核對。時序報告、UART、bitstream 和韌體 SHA-256 收錄於 [最終驗證報告](final_submission_validation.md)。
+乾淨建置實際使用原專案 Platform/build 內的追蹤檔快照，起始 build 目錄為空。乾淨快照的 production revision 為 `36c0b5b`，最後的 cache clean 版 `70530a7` 沿用該 bitstream 重新編譯韌體並上板。時序報告、UART、bitstream 和韌體 SHA-256 收錄於 [最終驗證報告](final_submission_validation.md)。

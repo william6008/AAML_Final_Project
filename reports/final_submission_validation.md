@@ -124,3 +124,18 @@ BMM       449      7565029      4849142      1009326       3653632       753
       share: prep   4.3%  npu   2.8%  post   0.5%
 
 ```
+
+## Final cache integration on the board
+
+On December 18 the read-only matrix and bias cache clean guard from `e0c424b` was integrated as `70530a7`. The course toolchain built the firmware with the original Makefiles and serial `make sw_build`. Original `hw/program.tcl` programmed the exact clean-source 75 MHz bitstream listed above, and original `sw/upload.py` loaded the new firmware. A fresh baseline replay ended before inference because UART missed `SYNC`. The comparison uses the two earlier board runs, including the same bitstream and original firmware in the clean-source run.
+
+| Mode and run | Five-input Invoke cycles | Golden tests |
+| --- | ---: | --- |
+| b | 3,375,713,071 | 5/5 PASS |
+| t, run 1 | 828,455,379 | 5/5 PASS |
+| t, run 2 | 828,455,365 | 5/5 PASS |
+| t, run 3 | 828,456,332 | 5/5 PASS |
+
+All four runs reported zero vector errors and matched the earlier main firmware logits byte for byte. Median t was **828,455,379 cycles, 11.046 seconds**. This is 3.62% below the clean-source BMM run and 3.57% below the earlier BMM run. Host FC and BMM regressions passed 230 and 72 cases respectively. Linked ELF symbols placed the model in `.rodata`.
+
+The sample 1 profile measured FC at 64,322,697 cycles (38.7%) and BMM at 47,861,667 cycles (28.8%). FC fell 8.91% from the clean-source BMM run, while BMM GEMM command count stayed at 449. The complete UART and profile log is `Platform/build/cache-integration/candidate-board.log`. Firmware SHA-256 is `dfb55b24eae3fd494ca1a93ac87bce633ecc2fcfe5f3e1300b6d330ecb8d24f1`.
