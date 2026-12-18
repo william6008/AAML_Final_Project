@@ -317,6 +317,21 @@ module bert_vector_tb;
         run(3,1,125,106,8205,14017,0,0,1,1,2);
         write_error=0;
         run(2,1,129,111,503,16383,0,0,1,1,0);
+        // 1 KiB tiles and the four-lane path (word-aligned streams)
+        run(0,1,9000,4096,16384,32768,0,0,1,1,0);      // flat, crosses pages
+        run(2,1,5000,8192,20003,40000,0,0,1,0,0);      // scalar B at an odd address
+        run(3,6,512,1024,30720,45056,512,0,1,1,0);     // row-broadcast B
+        run(1,1,4097,2048,12288,50000,0,0,1,1,0);      // partial last word
+        run(2,1,3,4096,8192,12288,0,0,1,1,0);          // one partial word
+        run(0,1,2000,13001,24576,61440,0,0,0,1,0);     // scalar A at an odd address
+        run(1,3,1023,100,7000,56004,1023,1023,1,1,0);  // rows alternate wide/narrow
+        run(3,1,2500,4095,9001,20005,0,0,1,1,0);       // misaligned, 1020-byte tiles
+        run(0,1,1024,4096,8192,12288,0,0,1,1,0);       // exactly one 256-beat tile
+        run(2,1,1021,4097,8193,12289,0,0,1,1,0);       // misaligned, 256 beats
+        transfer(7,1,9000,1,4096,0,20480,0,0,0);       // aligned copy, 1 KiB bursts
+        transfer(7,1,5000,1,4099,0,20483,0,0,0);       // same alignment, odd start
+        transfer(7,1,5000,1,4097,0,20482,0,0,0);       // byte copy path
+        reduction(3,2500,4093,27008);
         transfer(7,1,666,1,4093,0,16381,0,0,0);
         transfer(7,1,666,1,4093,0,16382,0,0,0);
         transfer(8,8,64,5,8256,0,12416,320,64,0);
@@ -326,6 +341,7 @@ module bert_vector_tb;
         reduction(4,125,8190,27008);
         reduction(2,1,9,27008);
         quantized_mean(7,512,4003,12288,16381);
+        quantized_mean(2,3000,4096,12288,20001);
         lookup(4093,8192,16381,379,-128,0);
         lookup(213,8192,32769,8,127,1);
         softmax(11,125,4093,9216,16381);
@@ -333,5 +349,5 @@ module bert_vector_tb;
         $display("PASS: %0d commands, %0d checked result bytes and untouched memory", cases, checks);
         $finish;
     end
-    initial begin #1000000; $fatal(1,"watchdog"); end
+    initial begin #50000000; $fatal(1,"watchdog"); end
 endmodule
