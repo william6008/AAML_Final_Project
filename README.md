@@ -37,9 +37,10 @@ The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. T
 | Mode | Clock | Total cycles | Total time | Golden tests |
 | --- | ---: | ---: | ---: | --- |
 | Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,375,713,071 | 45.009 s | 5/5 PASS |
-| GEMM, BMM blocks and added operator hardware, menu `t` | 75 MHz | 828,455,379 | 11.046 s | 5/5 PASS |
+| GEMM, BMM blocks and added operator hardware, menu `t` (95f1853) | 75 MHz | 828,455,379 | 11.046 s | 5/5 PASS |
+| + BMM requant in the NPU, word-wise row compare, INT8 transpose, menu `t` | 75 MHz | **743,534,501** | **9.913 s** | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The t result is the median of three board runs. The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
+Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). It also passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
 The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
 
@@ -96,7 +97,10 @@ The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gem
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
 ### BATCH_MATMUL on the NPU
-`reference/batch_matmul.h` groups up to 16 eligible INT8 query rows into the existing block command, sharing one weight pass. The CPU applies the original TFLM requantization to the returned INT32 accumulators. Runtime checks cover depth, offsets, alignment and stride. Unsupported inputs use the single-row path, and a failed block command falls back to that path. Input rows are reused after a byte-exact comparison. The BMM dispatcher originates from `a8ff8ad`, integrated in `36c0b5b`.
+`reference/batch_matmul.h` groups up to 16 eligible INT8 query rows into the existing block command, sharing one weight pass. Runtime checks cover depth, offsets, alignment and stride. Unsupported inputs use the single-row path, and a failed block command falls back to that path. Input rows are reused after a byte-exact comparison. The BMM dispatcher originates from `a8ff8ad`, integrated in `36c0b5b`.
+
+- **Requant in the NPU.** A block uses the FC block + requant command (funct7 6/7/8) with a zero bias, so the NPU applies TFLM's `MultiplyByQuantizedMultiplier` (shift <= 0), the output offset and the clamp. That command writes rows with a stride equal to its column count, which must be a multiple of 4. The first `rows & ~3` output columns (124 of the 125 keys) are therefore written to an aligned scratch buffer and copied to the output. The remaining 0 to 3 columns use the INT32 block command and the original CPU requant. If the parameters are unsupported (for example `shift > 0`) or the NPU reports an error, the INT32 block path with CPU requant runs instead.
+- **CPU helpers** (`gemm/bmm_fast.h`). The row-reuse check uses a word-wise exact equality test instead of `memcmp`, which falls back to a byte loop for the unaligned 125-byte attention rows. The runtime transpose of the INT8 value tensor (`kernels/batch_matmul.cc`) uses a dedicated last-two-dimension transpose instead of the generic recursive `Transpose`. Both are pure byte comparisons or moves. `tests/bmm_fast/bmm_fast_test.cc` checks them against `memcmp`, `memcpy` and a naive transpose for all alignments.
 
 ### INT8 elementwise fast paths (O1)
 The kernel is `micro/kernels/aaml_ew.h`, called from patched `add.cc`, `sub.cc`, `mul_common.cc`, `squared_difference.cc` and `reduce_common.cc`.
@@ -158,6 +162,8 @@ On the board, `l` then `o` prints a per-node cycle profile for one sample.
 | BMM block dispatch | Directed mixed-row, alignment and offset tests with ASan/UBSan | 72 cases PASS |
 | FC block path | `tests/run_fc_block_test.sh`: per-tensor and per-channel, batch 1..125, duplicate rows, declined shapes | 230 cases PASS |
 | Requant formula | `tests/run_requant_golden.sh` | 12,802,912 cases equal to TFLM |
+| BMM CPU helpers | `tests/bmm_fast/bmm_fast_test.cc` (ASan/UBSan): row compare, aligned-source copy, INT8 transpose vs. `memcmp`/`memcpy`/naive transpose, all alignments | 118,694 checks PASS |
+| New inputs (overfitting) | `tests/ref_compare/run.sh`: 186 generated inputs, optimized x86 build vs. unmodified TFLM; `bert_stress_profile.cc` runs the same inputs on the board | 186/186 byte-identical on x86 and on the board |
 | Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
 | Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
 

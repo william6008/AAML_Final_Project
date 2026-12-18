@@ -229,6 +229,26 @@ void print_op_profile(uint64_t invoke_cycles) {
     putchar('\n');
   }
 
+  // BATCH_MATMUL breakdown (reference/batch_matmul.h, kernels/batch_matmul.cc).
+  {
+    static const char* const kBucket[kAamlBmmBuckets] = {
+        "transpose", "setup", "reuse_check", "reuse_copy", "group",
+        "block_cmd", "block_requant", "row_gemm", "row_requant"};
+    static const char* const kCount[9] = {
+        "calls", "rows_reused", "blocks", "block_rows", "single_rows",
+        "cpu_mac_rows", "cpu_requant_out", "transpose_bytes", "npu_requant_rows"};
+    printf("\nBATCH_MATMUL breakdown, share of Invoke:\n");
+    for (int b = 0; b < kAamlBmmBuckets; ++b) {
+      printf("%-14s ", kBucket[b]);
+      print_cycles_padded(p.bmm_cycles[b]);
+      putchar(' ');
+      print_permille(permille(p.bmm_cycles[b], invoke_cycles));
+      putchar('\n');
+    }
+    for (int c = 0; c < 9; ++c)
+      printf("%-16s %u\n", kCount[c], (unsigned)p.bmm_count[c]);
+  }
+
   // Every profiled node: cycles, output elements, cycles per element x10.
   printf("\nAll nodes:\n%5s %-20s %12s %8s %9s\n", "node", "op", "cycles",
          "elems", "cyc/el*10");

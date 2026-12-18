@@ -19,6 +19,7 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 
+#include "bmm_fast.h"
 #include "gemm.h"
 #include "tensorflow/lite/kernels/internal/common.h"
 #include "tensorflow/lite/kernels/internal/compatibility.h"
@@ -91,6 +92,81 @@ inline const int32_t* TryDotRowsBlock(const int8_t* vectors,
   }
   return aaml_gemm::DotRowsBlock(vectors, depth, block_rows, matrix, rows,
                                  depth, vector_offset, matrix_offset, 2);
+}
+
+// Exact row equality; the INT8 version avoids newlib's byte loop when the
+// two rows are not equally aligned (125-byte rows).
+template <typename T>
+inline bool RowsEqual(const T* x, const T* y, int n) {
+  return std::memcmp(x, y, n * sizeof(T)) == 0;
+}
+
+inline bool RowsEqual(const int8_t* x, const int8_t* y, int n) {
+  return aaml_bmm::RowsEqual(x, y, n);
+}
+
+template <typename T>
+inline bool TryBlockRequant(const T*, const T*, int, int, int, int, int,
+                            int32_t, int, int32_t, int32_t, int32_t, bool*,
+                            T*, int) {
+  return false;
+}
+
+// One block of query rows through the NPU block + requant command
+// (funct7 6/7/8), which applies TFLM's MultiplyByQuantizedMultiplier
+// (shift <= 0), the output offset and the clamp in hardware. The command
+// writes output rows with a stride equal to its column count, which must be
+// a multiple of 4. The first rows & ~3 columns therefore go to an aligned
+// scratch buffer (zero bias) and are copied to the output; the remaining 0..3
+// columns use the INT32 block command and the CPU requant below.
+// Returns false, with out untouched, if the command cannot be used.
+inline bool TryBlockRequant(const int8_t* vectors, const int8_t* matrix,
+                            int block_rows, int rows, int depth,
+                            int vector_offset, int matrix_offset,
+                            int32_t multiplier, int shift, int32_t out_offset,
+                            int32_t act_min, int32_t act_max,
+                            bool* matrix_prepared, int8_t* out,
+                            int out_stride) {
+  alignas(32) static int32_t zero_bias[aaml_gemm::kBlockMaxCols];
+  alignas(32) static int8_t
+      scratch[aaml_gemm::kBlockRows * aaml_gemm::kBlockMaxCols + 4];
+  const int cols4 = rows & ~3;
+  const int rem = rows - cols4;
+  if (cols4 == 0 ||
+      !aaml_gemm::BlockRequantSupported(scratch, cols4, zero_bias, multiplier,
+                                        shift, out_offset, act_min, act_max))
+    return false;
+  if (!*matrix_prepared) {
+    aaml_gemm::BlockPrepareMatrix(matrix, rows, depth);
+    *matrix_prepared = true;
+  }
+  aaml_gemm::BlockPrepareBias(zero_bias, cols4);
+  if (!aaml_gemm::DotRowsBlockRequant(vectors, depth, block_rows, matrix,
+                                      cols4, depth, vector_offset,
+                                      matrix_offset, zero_bias, multiplier,
+                                      shift, out_offset, act_min, act_max,
+                                      scratch, 2))
+    return false;
+  const int32_t* tail = nullptr;
+  if (rem > 0) {
+    tail = aaml_gemm::DotRowsBlock(vectors, depth, block_rows,
+                                   matrix + cols4 * depth, rem, depth,
+                                   vector_offset, matrix_offset, 2);
+    if (tail == nullptr) return false;
+  }
+  for (int r = 0; r < block_rows; ++r) {
+    int8_t* out_row = out + r * out_stride;
+    aaml_bmm::CopyFromAligned(out_row, scratch + r * cols4, cols4);
+    for (int c = 0; c < rem; ++c) {
+      int32_t y = MultiplyByQuantizedMultiplier(
+          tail[c * aaml_gemm::kBlockRows + r], multiplier, shift);
+      y += out_offset;
+      y = std::max(y, act_min);
+      y = std::min(y, act_max);
+      out_row[cols4 + c] = static_cast<int8_t>(y);
+    }
+  }
+  return true;
 }
 
 }  // namespace batch_matmul
@@ -292,35 +368,77 @@ inline void BatchMatMul(const FullyConnectedParams& params,
                      ((b0 * batch_dim1 * batch_dim2) + b1 * batch_dim2 + b2) *
                          lhs_rows * rhs_cols;
 
+        // Profiling: charge the cycles since the last mark to bucket k.
+        AamlOpProfile& bp = g_aaml_op_profile;
+        const bool bprof = bp.enabled;
+        uint64_t bmark = bprof ? aaml_prof_now() : 0;
+#define AAML_BMM_MARK(k)                                   \
+  do {                                                     \
+    if (bprof) {                                           \
+      const uint64_t now_ = aaml_prof_now();               \
+      bp.bmm_cycles[k] += now_ - bmark;                    \
+      bmark = now_;                                        \
+    }                                                      \
+  } while (0)
         aaml_gemm::InvalidateMatrixCache();
         bool block_matrix_prepared = false;
         bool use_block = batch_matmul::CanBlockRows(
             rhs_ptr2, lhs_ptr2, lhs_rows, accum_depth, input_offset,
             filter_offset);
+        bool use_block_requant = use_block;
+        AAML_BMM_MARK(kAamlBmmSetup);
+        if (bprof) ++bp.bmm_count[kAamlBmmCalls];
         for (int j = 0; j < rhs_cols; ++j) {
           // Identical input rows have identical accumulators and requantized
           // outputs. Check the actual data on every invocation so this also
           // remains correct when attention weights change with the input.
-          if (j > 0 && lhs_rows >= 16 && accum_depth >= 16 &&
-              std::memcmp(rhs_ptr2 + j * accum_depth, rhs_ptr2,
-                          accum_depth * sizeof(T)) == 0) {
+          const bool reuse_row =
+              j > 0 && lhs_rows >= 16 && accum_depth >= 16 &&
+              batch_matmul::RowsEqual(rhs_ptr2 + j * accum_depth, rhs_ptr2,
+                                      accum_depth);
+          AAML_BMM_MARK(kAamlBmmReuseCheck);
+          if (reuse_row) {
             std::memcpy(out_ptr + j * lhs_rows, out_ptr,
                         lhs_rows * sizeof(T));
+            AAML_BMM_MARK(kAamlBmmReuseCopy);
+            if (bprof) ++bp.bmm_count[kAamlBmmRowsReused];
             continue;
           }
           if (use_block) {
             int block_rows = 1;
             while (block_rows < aaml_gemm::kBlockRows &&
                    j + block_rows < rhs_cols &&
-                   std::memcmp(rhs_ptr2 + (j + block_rows) * accum_depth,
-                               rhs_ptr2, accum_depth * sizeof(T)) != 0) {
+                   !batch_matmul::RowsEqual(
+                       rhs_ptr2 + (j + block_rows) * accum_depth, rhs_ptr2,
+                       accum_depth)) {
               ++block_rows;
+            }
+            AAML_BMM_MARK(kAamlBmmGroup);
+            if (block_rows > 1 && use_block_requant) {
+              if (batch_matmul::TryBlockRequant(
+                      rhs_ptr2 + j * accum_depth, lhs_ptr2, block_rows,
+                      lhs_rows, accum_depth, input_offset, filter_offset,
+                      output_multiplier, output_shift, output_offset,
+                      output_activation_min, output_activation_max,
+                      &block_matrix_prepared, out_ptr + j * lhs_rows,
+                      lhs_rows)) {
+                AAML_BMM_MARK(kAamlBmmBlockGemm);
+                if (bprof) {
+                  ++bp.bmm_count[kAamlBmmBlocks];
+                  bp.bmm_count[kAamlBmmBlockRows] += block_rows;
+                  bp.bmm_count[kAamlBmmRequantRows] += block_rows;
+                }
+                j += block_rows - 1;
+                continue;
+              }
+              use_block_requant = false;
             }
             if (block_rows > 1) {
               const int32_t* block_acc = batch_matmul::TryDotRowsBlock(
                   rhs_ptr2 + j * accum_depth, lhs_ptr2, block_rows, lhs_rows,
                   accum_depth, input_offset, filter_offset,
                   &block_matrix_prepared);
+              AAML_BMM_MARK(kAamlBmmBlockGemm);
               if (block_acc) {
                 for (int r = 0; r < block_rows; ++r) {
                   for (int i = 0; i < lhs_rows; ++i) {
@@ -334,6 +452,12 @@ inline void BatchMatMul(const FullyConnectedParams& params,
                         static_cast<T>(total_scaled);
                   }
                 }
+                AAML_BMM_MARK(kAamlBmmBlockRequant);
+                if (bprof) {
+                  ++bp.bmm_count[kAamlBmmBlocks];
+                  bp.bmm_count[kAamlBmmBlockRows] += block_rows;
+                  bp.bmm_count[kAamlBmmOutputs] += block_rows * lhs_rows;
+                }
                 j += block_rows - 1;
                 continue;
               }
@@ -343,6 +467,12 @@ inline void BatchMatMul(const FullyConnectedParams& params,
           const int32_t* gemm_acc = batch_matmul::TryDotRows(
               rhs_ptr2 + j * accum_depth, lhs_ptr2, lhs_rows, accum_depth,
               input_offset, filter_offset);
+          AAML_BMM_MARK(kAamlBmmRowGemm);
+          if (bprof) {
+            ++bp.bmm_count[kAamlBmmSingleRows];
+            if (!gemm_acc) ++bp.bmm_count[kAamlBmmCpuMacRows];
+            bp.bmm_count[kAamlBmmOutputs] += lhs_rows;
+          }
           for (int i = 0; i < lhs_rows; ++i) {
             AccumT total = gemm_acc ? gemm_acc[i] : 0;
             if (!gemm_acc) {
@@ -360,7 +490,9 @@ inline void BatchMatMul(const FullyConnectedParams& params,
             const int idx = lhs_rows * j + i;
             out_ptr[idx] = static_cast<T>(total_scaled);
           }
+          AAML_BMM_MARK(kAamlBmmRowRequant);
         }
+#undef AAML_BMM_MARK
       }
     }
   }

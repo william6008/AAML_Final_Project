@@ -355,11 +355,12 @@ inline bool DotRowsBlockRequant(const int8_t* a, int a_stride, int m,
                                 int a_offset, int b_offset,
                                 const int32_t* bias, int32_t multiplier,
                                 int shift, int32_t out_zp, int32_t act_min,
-                                int32_t act_max, int8_t* out) {
+                                int32_t act_max, int8_t* out,
+                                int source = 1) {
 #if !defined(AAML_GEMM_EMULATE) && !defined(__riscv)
   (void)a; (void)a_stride; (void)m; (void)b; (void)cols; (void)depth;
   (void)a_offset; (void)b_offset; (void)bias; (void)multiplier; (void)shift;
-  (void)out_zp; (void)act_min; (void)act_max; (void)out;
+  (void)out_zp; (void)act_min; (void)act_max; (void)out; (void)source;
   return false;
 #else
   if (m <= 0 || m > kBlockRows) return false;
@@ -425,14 +426,16 @@ inline bool DotRowsBlockRequant(const int8_t* a, int a_stride, int m,
 #endif
   if (prof) {
     const uint64_t prof_t3 = aaml_prof_now();
-    g_aaml_op_profile.gemm_prep_cycles[1] += prof_t1 - prof_t0;
-    g_aaml_op_profile.gemm_npu_cycles[1] += prof_t2 - prof_t1;
-    g_aaml_op_profile.gemm_post_cycles[1] += prof_t3 - prof_t2;
-    g_aaml_op_profile.gemm_matrix_bytes[1] += (uint64_t)cols * depth;
-    ++g_aaml_op_profile.gemm_calls[1];
+    const int prof_src = source == 2 ? 2 : 1;
+    g_aaml_op_profile.gemm_prep_cycles[prof_src] += prof_t1 - prof_t0;
+    g_aaml_op_profile.gemm_npu_cycles[prof_src] += prof_t2 - prof_t1;
+    g_aaml_op_profile.gemm_post_cycles[prof_src] += prof_t3 - prof_t2;
+    g_aaml_op_profile.gemm_matrix_bytes[prof_src] += (uint64_t)cols * depth;
+    ++g_aaml_op_profile.gemm_calls[prof_src];
   }
   ++profile().commands;
-  ++profile().fully_connected;
+  if (source == 2) ++profile().batch_matmul;
+  else ++profile().fully_connected;
   return true;
 #endif
 }
