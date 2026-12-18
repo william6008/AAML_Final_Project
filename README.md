@@ -22,6 +22,14 @@ FULLY_CONNECTED and BATCH_MATMUL. The added engines serve these model paths:
 | TANH, RSQRT | INT8 output tables generated from the prepared TFLM parameters |
 | CAST, QUANTIZE, DEQUANTIZE | IEEE binary32 conversion for the model's tensor types and a hardware quantization threshold search |
 
+The vector engine (`bert_vector.v`) moves data in tiles of up to 1 KiB, so
+each 256-beat burst pays the DDR read latency (about 100 cycles on the board)
+once per KiB instead of once per 128 bytes. When every incrementing stream of
+a binary operation starts on a 32-bit word, four `bert_binary_lane` units
+compute one word per cycle; broadcast operands are replicated to all lanes.
+Other alignments keep the one-byte-per-cycle lane. Both paths produce the same
+bytes (`tests/bert_vector_tb.sv`, `tests/run_vector_wide_mutants.sh`).
+
 MEAN, SOFTMAX, TANH, RSQRT and QUANTIZE generate parameter tables during
 TFLM Prepare. The supplied model and tensor layout are used directly. For a
 matched latency comparison, run menu `b` for the existing GEMM NPU plus CPU
@@ -39,9 +47,10 @@ The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. T
 | Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,375,713,071 | 45.009 s | 5/5 PASS |
 | GEMM, BMM blocks and added operator hardware, menu `t` (95f1853) | 75 MHz | 828,455,379 | 11.046 s | 5/5 PASS |
 | + BMM requant in the NPU, word-wise row compare, INT8 transpose, menu `t` (b2f9073) | 75 MHz | 743,534,501 | 9.913 s | 5/5 PASS |
-| + FC block + requant with 32 rows per weight pass, menu `t` | 75 MHz | **614,173,572** | **8.188 s** | 5/5 PASS |
+| + FC block + requant with 32 rows per weight pass, menu `t` (4d1f102) | 75 MHz | 614,173,572 | 8.188 s | 5/5 PASS |
+| + vector engine 1 KiB tiles and four binary lanes, menu `t` | 75 MHz | **547,935,941** | **7.305 s** | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). Both updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
+Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). The vector engine update reduced cycles by another 10.79% (post-route WNS +0.091 ns, WHS +0.009 ns; 207 DSP); in the per-op profile ADD, MUL, SUB and SQUARED_DIFFERENCE fell from 36.3M to 24.6M cycles per inference. All three updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
 The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
 
