@@ -252,13 +252,29 @@ void TransposeRowsColumnsImpl(const TfLiteEvalTensor& tensor_in,
   reference_ops::Transpose(params, shape, input, transposed_shape, output);
 }
 
+// INT8 rows/columns swap without the generic recursive Transpose.
+void TransposeRowsColumnsInt8(const TfLiteEvalTensor& tensor_in,
+                              TfLiteEvalTensor* tensor_out) {
+  const RuntimeShape shape = tflite::micro::GetTensorShape(&tensor_in);
+  const int rank = shape.DimensionsCount();
+  const int rows = shape.Dims(rank - 2);
+  const int cols = shape.Dims(rank - 1);
+  const int batches = rows * cols == 0 ? 0 : shape.FlatSize() / (rows * cols);
+  aaml_bmm::TransposeLast2(tflite::micro::GetTensorData<int8_t>(&tensor_in),
+                           tflite::micro::GetTensorData<int8_t>(tensor_out),
+                           batches, rows, cols);
+}
+
 TfLiteStatus TransposeRowsColumns(const TfLiteEvalTensor& tensor_in,
                                   TfLiteEvalTensor* tensor_out) {
   if (tensor_in.type == kTfLiteFloat32) {
     TransposeRowsColumnsImpl<float>(tensor_in, tensor_out);
     return kTfLiteOk;
   } else if (tensor_in.type == kTfLiteInt8) {
-    TransposeRowsColumnsImpl<int8_t>(tensor_in, tensor_out);
+    if (tflite::micro::GetTensorShape(&tensor_in).DimensionsCount() >= 2)
+      TransposeRowsColumnsInt8(tensor_in, tensor_out);
+    else
+      TransposeRowsColumnsImpl<int8_t>(tensor_in, tensor_out);
     return kTfLiteOk;
   } else if (tensor_in.type == kTfLiteInt16) {
     TransposeRowsColumnsImpl<int16_t>(tensor_in, tensor_out);
@@ -507,17 +523,26 @@ TfLiteStatus BatchMatMulEval(TfLiteContext* context, TfLiteNode* node) {
                                        : const_cast<TfLiteEvalTensor*>(lhs);
   TF_LITE_ENSURE(context, rhs_tensor != nullptr);
   TF_LITE_ENSURE(context, lhs_tensor != nullptr);
+  const uint64_t aaml_t0 = g_aaml_op_profile.enabled ? aaml_prof_now() : 0;
   if (!adj_y) {
     // TODO(b/154760341): Constant tensors should already be transposed, but
     // we transpose once if necessary for now.
     if (!(op_data->rhs_is_constant_tensor && op_data->rhs_is_transposed)) {
       TransposeRowsColumns(*rhs, rhs_tensor);
       op_data->rhs_is_transposed = true;
+      if (g_aaml_op_profile.enabled)
+        g_aaml_op_profile.bmm_count[kAamlBmmTransposeBytes] +=
+            tflite::micro::GetTensorShape(rhs).FlatSize();
     }
   }
   if (adj_x) {
     TransposeRowsColumns(*lhs, lhs_tensor);
+    if (g_aaml_op_profile.enabled)
+      g_aaml_op_profile.bmm_count[kAamlBmmTransposeBytes] +=
+          tflite::micro::GetTensorShape(lhs).FlatSize();
   }
+  if (g_aaml_op_profile.enabled)
+    g_aaml_op_profile.bmm_cycles[kAamlBmmTranspose] += aaml_prof_now() - aaml_t0;
   RuntimeShape rhs_shape =
       adj_y ? orig_rhs_shape : SwapRowColumnDims(orig_rhs_shape);
   RuntimeShape lhs_shape =
