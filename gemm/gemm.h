@@ -219,7 +219,8 @@ inline const int32_t* DotRows(const int8_t* a, const int8_t* b, int rows,
 // streamed weight word. Row r of the block is a + r * a_stride; weight row c
 // is b + c * depth. The result holds C[c][r] at result[c * kBlockRows + r]
 // (a 64-byte output row per weight row), INT32 without bias.
-constexpr int kBlockRows = 16;
+constexpr int kBlockRows = 16;         // INT32 block command (funct7=5)
+constexpr int kRequantBlockRows = 32;  // block + requant command (funct7=8)
 constexpr int kBlockMaxCols = 2048;
 constexpr int kBlockMaxDepth = 2048;
 
@@ -363,12 +364,17 @@ inline bool DotRowsBlockRequant(const int8_t* a, int a_stride, int m,
   (void)out_zp; (void)act_min; (void)act_max; (void)out; (void)source;
   return false;
 #else
-  if (m <= 0 || m > kBlockRows) return false;
+  if (m <= 0 || m > kRequantBlockRows) return false;
   const bool prof = g_aaml_op_profile.enabled;
   const uint64_t prof_t0 = prof ? aaml_prof_now() : 0;
   ++control().requant_calls;
   const int r = -shift;
 #if defined(AAML_GEMM_EMULATE)
+#if defined(AAML_TEST_REQUANT_REFUSE)
+  // Test hook (tests/run_fc_block_test.sh): refuse commands with more than
+  // 16 rows, as the NPU would after an error, to exercise the INT32 split.
+  if (m > kBlockRows) return false;
+#endif
   // Same arithmetic as the NPU (tests/requant_golden.cc), not TFLM's code,
   // so the x86 A/B checks the hardware formula against the reference.
   for (int row = 0; row < m; ++row) {

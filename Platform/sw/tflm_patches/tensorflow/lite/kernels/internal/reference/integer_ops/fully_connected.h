@@ -32,7 +32,9 @@ struct HwRequant {
   int shift;
 };
 
-// INT8 FC on the NPU block command: 16 input rows per weight pass.
+// INT8 FC on the NPU block command. With the block + requant command the
+// NPU takes 32 input rows per weight pass and writes INT8 rows itself;
+// otherwise 16 rows per pass return INT32 accumulators for the CPU requant.
 // Bit-exact with the per-row loop below: the NPU returns the same INT32
 // accumulator, then bias, requant, offset and clamp run in the same order.
 // A row equal to the previous row copies that row's output, as in the
@@ -45,6 +47,7 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
                 int32_t output_offset, int32_t act_min, int32_t act_max,
                 Requant requant, const HwRequant* hw, int8_t* output_data) {
   constexpr int kRows = aaml_gemm::kBlockRows;
+  constexpr int kMaxRows = aaml_gemm::kRequantBlockRows;
   if (batches < 2 ||
       !aaml_gemm::BlockSupported(input_data, accum_depth, filter_data,
                                  output_depth, accum_depth, input_offset,
@@ -57,10 +60,11 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
                 output_data, output_depth, bias_data, hw->multiplier,
                 hw->shift, output_offset, act_min, act_max);
   if (hw_requant) aaml_gemm::BlockPrepareBias(bias_data, output_depth);
+  const int chunk = hw_requant ? kMaxRows : kRows;
   const bool dedup = output_depth >= 16 && accum_depth >= 16;
-  for (int b0 = 0; b0 < batches; b0 += kRows) {
-    const int m_max = std::min(kRows, batches - b0);
-    bool dup[kRows];
+  for (int b0 = 0; b0 < batches; b0 += chunk) {
+    const int m_max = std::min(chunk, batches - b0);
+    bool dup[kMaxRows];
     int m = 0;  // rows sent to the NPU: up to the last non-duplicate row
     for (int r = 0; r < m_max; ++r) {
       const int b = b0 + r;
@@ -78,20 +82,23 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
           hw->multiplier, hw->shift, output_offset, act_min, act_max,
           output_data + b0 * output_depth);
     }
-    if (m > 0 && !npu_rows) {
+    // INT32 path in sub-blocks of at most 16 rows (the INT32 command limit).
+    for (int s0 = 0; m > 0 && !npu_rows && s0 < m; s0 += kRows) {
+      const int sm = std::min(kRows, m - s0);
+      const int8_t* sub_input = input_data + (b0 + s0) * accum_depth;
       const int32_t* acc_block = aaml_gemm::DotRowsBlock(
-          input_data + b0 * accum_depth, accum_depth, m, filter_data,
-          output_depth, accum_depth, input_offset, filter_offset);
+          sub_input, accum_depth, sm, filter_data, output_depth, accum_depth,
+          input_offset, filter_offset);
       for (int out_c = 0; out_c < output_depth; ++out_c) {
         const int32_t bias = bias_data ? bias_data[out_c] : 0;
-        for (int r = 0; r < m; ++r) {
-          if (dup[r]) continue;
+        for (int r = 0; r < sm; ++r) {
+          if (dup[s0 + r]) continue;
           int32_t acc;
           if (acc_block) {
             acc = acc_block[out_c * kRows + r];
           } else {
             acc = 0;
-            const int8_t* in = input_data + (b0 + r) * accum_depth;
+            const int8_t* in = sub_input + r * accum_depth;
             const int8_t* w = filter_data + out_c * accum_depth;
             for (int d = 0; d < accum_depth; ++d)
               acc += (w[d] + filter_offset) * (in[d] + input_offset);
@@ -101,7 +108,7 @@ inline bool Run(const int8_t* input_data, const int8_t* filter_data,
           acc += output_offset;
           acc = std::max(acc, act_min);
           acc = std::min(acc, act_max);
-          output_data[out_c + output_depth * (b0 + r)] =
+          output_data[out_c + output_depth * (b0 + s0 + r)] =
               static_cast<int8_t>(acc);
         }
       }

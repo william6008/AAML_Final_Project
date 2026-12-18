@@ -24,12 +24,12 @@ MUTS_FILE="$OUT/mutants.tsv"
 cat > "$MUTS_FILE" <<'MUT'
 R1 no accumulator clear between rows	(state_r == WRITE_RESP && M_AXI_BVALID && blk_mode_r)	1'b0
 R2 output row stride 4	(blk_mode_r ? 32'd64 : 32'd4)	32'd4
-R3 AWLEN off by one	{3'd0, blk_m_r - 5'd1} : 8'd0	{3'd0, blk_m_r} : 8'd0
+R3 AWLEN off by one	{2'd0, blk_m_r - 6'd1} : 8'd0	{2'd0, blk_m_r} : 8'd0
 R4 wrong A bank	la_row_r == gm)	la_row_r == (gm ^ 1))
 R5 A lanes zero-extended	ba = $signed({{2{blk_a_word_r[bm][8*bl+7]}},	ba = $signed({2'b00,
 R6 A stride ignored	la_row_addr_r <= la_row_addr_r +	la_row_addr_r <= a_base_r +
 R7 K limit not checked	k_r > 16'd2048 || n_r == 0) begin	n_r == 0) begin
-R8 WLAST early	gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);	gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd2);
+R8 WLAST early	gemm_M_AXI_WLAST = ({1'b0, wb_idx_r} == blk_m_r - 6'd1);	gemm_M_AXI_WLAST = ({1'b0, wb_idx_r} == blk_m_r - 6'd2);
 R10 write data index moves early	gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];	gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0] + {3'd0, gemm_M_AXI_WVALID & ~M_AXI_WREADY}];
 R9 status ignores AXI errors	gemm_NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?	gemm_NPU_out <= 1'b0 ?
 R11 requant nudge 2^29	(rq_p3 + 64'sd1073741824)	(rq_p3 + 64'sd536870912)
@@ -42,6 +42,11 @@ R17 output burst crosses 4 KiB	({1'b0, ob_burst_a} > ob_words_to_page) ? ob_word
 R18 snapshot while requant busy	word_index_r == word_count_r && !rq_busy;	word_index_r == word_count_r;
 R19 write-out before requant drains	OB_WAIT: if (!rq_busy) begin	OB_WAIT: if (1'b1) begin
 R20 multiply unsigned	rq_p1 <= rq_x0 * $signed(rq_mult_r);	rq_p1 <= $unsigned(rq_x0) * rq_mult_r;
+R21 requant row index 4 bits	rq_acc_r[rq_i_r[4:0]]	rq_acc_r[rq_i_r[3:0]]
+R22 write-out bank index 4 bits	ob_dout_r[ob_row_r[4:0]]	ob_dout_r[ob_row_r[3:0]]
+R23 INT32 mode accepts 32 rows	blk_m_r > BLK_M_INT32 ||	blk_m_r > BLK_M ||
+R24 requant mode limited to 16 rows	blk_m_r == 0 || blk_m_r > BLK_M ||	blk_m_r == 0 || blk_m_r > BLK_M_INT32 ||
+R25 row count 5 bits	blk_m_r <= rs1_i[5:0];	blk_m_r <= {1'b0, rs1_i[4:0]};
 MUT
 total=$(wc -l < "$MUTS_FILE")
 killed=0

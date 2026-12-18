@@ -525,6 +525,19 @@ module npu_block_tb;
         run_rq(16, 64, 512, 512, 32'h00200000, 32'h00210FF0, 32'h00230000,
                32'h00240F00, 110, 0, 1077444564, 12, -109, -128, 127, 0,
                "rq fc-like");
+        // 32-row requant blocks (FC-block32): 125-row FC runs 32+32+32+29
+        run_rq(32, 64, 512, 512, 32'h00330000, 32'h00334FF0, 32'h0033E000,
+               32'h0033EF00, 110, 0, 1077444564, 12, -109, -128, 127, 0,
+               "rq M32 fc-like");
+        run_rq(29, 36, 1024, 1028, 32'h00340004, 32'h00348FFC, 32'h00352FFC,
+               32'h00353FFC, -3, 0, 2029441691, 7, 5, -128, 127, 2,
+               "rq M29 tail");
+        run_rq(32, 8, 4, 4, 32'h00355000, 32'h00356000, 32'h00357000,
+               32'h00358000, -128, 127, 2147483647, 0, 127, -128, 127, 1,
+               "rq M32 K4 stall");
+        run_rq(17, 2048, 16, 16, 32'h00359000, 32'h0035A000, 32'h00363000,
+               32'h00365400, 3, -2, 1500000000, 9, 0, -128, 127, 0,
+               "rq M17 N2048");
         run_rq(13, 12, 2048, 2048, 32'h00250004, 32'h00260FFC, 32'h00270FFC,
                32'h00280FFC, -6, 0, 2029441691, 7, 5, -128, 127, 0,
                "rq tail M13 K2048");
@@ -567,7 +580,8 @@ module npu_block_tb;
         expect_rq_reject(4, 64, 64, 32'h3002, 32'h4000, 32'h40000000, "rq bias align");
         expect_rq_reject(4, 64, 64, 32'h3000, 32'h4001, 32'h40000000, "rq out align");
         expect_rq_reject(4, 64, 64, 32'h3000, 32'h4000, 32'h80000000, "rq mult<0");
-        expect_rq_reject(17, 64, 64, 32'h3000, 32'h4000, 32'h40000000, "rq M17");
+        expect_rq_reject(33, 64, 64, 32'h3000, 32'h4000, 32'h40000000, "rq M33");
+        expect_rq_reject(0, 64, 64, 32'h3000, 32'h4000, 32'h40000000, "rq M0");
         expect_rq_error(1, "rq read SLVERR");
         expect_rq_error(2, "rq write SLVERR");
         // a requant run right after the error runs must succeed again
