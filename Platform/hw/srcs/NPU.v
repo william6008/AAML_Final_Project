@@ -26,6 +26,9 @@
 // (TFLM double-rounding MultiplyByQuantizedMultiplier for shift <= 0) while
 // the next B row streams. INT8 results collect in 16 output BRAMs and are
 // written at the end as INCR bursts to out + m * N + n (row stride N bytes).
+// Block + requant accepts M up to 32 rows (BLK_M), so a 125-row FC needs
+// four weight passes instead of eight; the INT32 block command (funct7=5)
+// keeps M <= 16 and its 64-byte output rows.
 // funct7 is decoded on bits [3:0]; codes 0..5 are unchanged.
 module NPU (
     input clk,
@@ -165,14 +168,15 @@ module NPU (
     localparam OB_RD = 5'd17;     //   read the output BRAM
     localparam OB_W = 5'd18;      //   one W beat
     localparam OB_RESP = 5'd19;   //   B response
-    localparam BLK_M = 16;
+    localparam BLK_M = 32;      // rows per weight pass (requant mode)
+    localparam BLK_M_INT32 = 16; // rows per weight pass (INT32 mode)
 
     reg [4:0] state_r;
     reg [31:0] scalar_a_r, scalar_b_r, scalar_funct7_r;
     reg [31:0] a_base_r, b_base_r, c_base_r;
     reg [31:0] b_row_addr_r, c_addr_r;
     reg [15:0] n_r, k_r, row_r;
-    // Replicated by synthesis: each fans out to the 64 block-mode DSPs.
+    // Replicated by synthesis: each fans out to the 128 block-mode DSPs.
     (* max_fanout = 16 *) reg signed [9:0] a_offset_r, b_offset_r;
     reg [11:0] word_count_r, word_index_r;
     reg [31:0] a_words [0:2047];
@@ -185,9 +189,9 @@ module NPU (
     reg axi_error_r;
     // Block mode state.
     reg blk_mode_r;
-    reg [4:0] blk_m_r;          // rows in the block, 1..16
+    reg [5:0] blk_m_r;          // rows in the block, 1..32 (1..16 INT32)
     reg [15:0] blk_stride_r;    // bytes between A rows
-    reg [4:0] la_row_r;         // A row being loaded
+    reg [5:0] la_row_r;         // A row being loaded
     reg [31:0] la_row_addr_r;
     reg [4:0] wb_idx_r;         // write beat index
     reg wb_w_done_r;
@@ -208,9 +212,9 @@ module NPU (
     reg [31:0] rq_bias_r;
     reg [10:0] rq_n_r;               // output column of the snapshot
     reg rq_issue_r;
-    reg [4:0] rq_i_r;
+    reg [5:0] rq_i_r;
     reg rq_v0, rq_v1, rq_v2, rq_v3, rq_v4, rq_v5, rq_v6;
-    reg [3:0] rq_m0, rq_m1, rq_m2, rq_m3, rq_m4, rq_m5, rq_m6;
+    reg [4:0] rq_m0, rq_m1, rq_m2, rq_m3, rq_m4, rq_m5, rq_m6;
     reg signed [31:0] rq_x0;
     (* use_dsp = "yes" *) reg signed [63:0] rq_p1;
     reg signed [63:0] rq_p2, rq_p3;
@@ -280,7 +284,7 @@ module NPU (
         words_to_page[8:0] : burst_words;
     assign gemm_M_AXI_ARLEN = safe_burst_words[7:0] - 8'd1;
     assign gemm_M_AXI_AWLEN = rq_mode_r ? ob_burst[7:0] - 8'd1 :
-                         blk_mode_r ? {3'd0, blk_m_r - 5'd1} : 8'd0;
+                         blk_mode_r ? {2'd0, blk_m_r - 6'd1} : 8'd0;
     assign M_AXI_AWSIZE = 3'b010;
     assign M_AXI_ARSIZE = 3'b010;
     assign M_AXI_AWBURST = 2'b01;
@@ -310,14 +314,14 @@ module NPU (
         if (state_r == OB_AW || state_r == OB_RD || state_r == OB_W) begin
             gemm_M_AXI_AWVALID = (state_r == OB_AW);
             gemm_M_AXI_WVALID = (state_r == OB_W);
-            gemm_M_AXI_WDATA = ob_dout_r[ob_row_r[3:0]];
+            gemm_M_AXI_WDATA = ob_dout_r[ob_row_r[4:0]];
             gemm_M_AXI_WLAST = ({1'b0, ob_beat_r} == ob_burst - 10'd1);
         end else if (state_r == WB_SEND) begin
             // Address first, then the M data beats.
             gemm_M_AXI_AWVALID = !aw_sent_r;
             gemm_M_AXI_WVALID = aw_sent_r && !wb_w_done_r;
             gemm_M_AXI_WDATA = blk_acc_r[wb_idx_r[3:0]];
-            gemm_M_AXI_WLAST = (wb_idx_r == blk_m_r - 5'd1);
+            gemm_M_AXI_WLAST = ({1'b0, wb_idx_r} == blk_m_r - 6'd1);
         end else begin
             gemm_M_AXI_AWVALID = (state_r == WRITE_SEND && !aw_sent_r);
             gemm_M_AXI_WVALID = (state_r == WRITE_SEND && !w_sent_r);
@@ -379,13 +383,13 @@ module NPU (
                 rq_i_r <= 0;
                 rq_issue_r <= 1'b1;
             end else if (rq_issue_r) begin
-                rq_i_r <= rq_i_r + 5'd1;
-                if (rq_i_r + 5'd1 == blk_m_r) rq_issue_r <= 1'b0;
+                rq_i_r <= rq_i_r + 6'd1;
+                if (rq_i_r + 6'd1 == blk_m_r) rq_issue_r <= 1'b0;
             end
             // s0: add bias
             rq_v0 <= rq_issue_r;
-            rq_m0 <= rq_i_r[3:0];
-            rq_x0 <= rq_acc_r[rq_i_r[3:0]] + rq_bias_r;
+            rq_m0 <= rq_i_r[4:0];
+            rq_x0 <= rq_acc_r[rq_i_r[4:0]] + rq_bias_r;
             // s1..s3: 32 x 32 signed multiply, registered for the DSP cascade
             rq_v1 <= rq_v0; rq_m1 <= rq_m0;
             rq_p1 <= rq_x0 * $signed(rq_mult_r);
@@ -481,7 +485,7 @@ module NPU (
             w_sent_r <= 0;
             axi_error_r <= 0;
             blk_mode_r <= 0;
-            blk_m_r <= 5'd1;
+            blk_m_r <= 6'd1;
             blk_stride_r <= 0;
             la_row_r <= 0;
             la_row_addr_r <= 0;
@@ -546,7 +550,7 @@ module NPU (
                                     state_r <= DONE;
                                 end
                                 4'd4: begin
-                                    blk_m_r <= rs1_i[4:0];
+                                    blk_m_r <= rs1_i[5:0];
                                     blk_stride_r <= rs2_i[15:0];
                                     state_r <= DONE;
                                 end
@@ -570,7 +574,7 @@ module NPU (
                                         bias_base_r[1:0] != 0 ||
                                         out_base_r[1:0] != 0 ||
                                         blk_stride_r[1:0] != 0 ||
-                                        blk_m_r == 0 || blk_m_r > 5'd16 ||
+                                        blk_m_r == 0 || blk_m_r > BLK_M ||
                                         k_r == 0 || k_r[1:0] != 0 ||
                                         k_r > 16'd2048 || n_r == 0 ||
                                         n_r[1:0] != 0 || n_r > 16'd2048 ||
@@ -598,7 +602,7 @@ module NPU (
                                         b_base_r[1:0] != 0 ||
                                         c_base_r[5:0] != 0 ||
                                         blk_stride_r[1:0] != 0 ||
-                                        blk_m_r == 0 || blk_m_r > 5'd16 ||
+                                        blk_m_r == 0 || blk_m_r > BLK_M_INT32 ||
                                         k_r == 0 || k_r[1:0] != 0 ||
                                         k_r > 16'd2048 || n_r == 0) begin
                                         gemm_NPU_out <= 32'd1;
@@ -698,10 +702,10 @@ module NPU (
                     if (M_AXI_RLAST) begin
                         if (word_index_r + 12'd1 == word_count_r) begin
                             word_index_r <= 0;
-                            if (la_row_r + 5'd1 == blk_m_r) begin
+                            if (la_row_r + 6'd1 == blk_m_r) begin
                                 state_r <= B_ADDR;
                             end else begin
-                                la_row_r <= la_row_r + 5'd1;
+                                la_row_r <= la_row_r + 6'd1;
                                 la_row_addr_r <= la_row_addr_r +
                                                  {16'd0, blk_stride_r};
                                 state_r <= LA_ADDR;
@@ -808,7 +812,7 @@ module NPU (
                 OB_RESP: if (M_AXI_BVALID) begin
                     if (M_AXI_BRESP != 2'b00) axi_error_r <= 1'b1;
                     if (ob_left_r == ob_burst) begin
-                        if (ob_row_r + 5'd1 == blk_m_r) begin
+                        if ({1'b0, ob_row_r} + 6'd1 == blk_m_r) begin
                             gemm_NPU_out <= (axi_error_r || M_AXI_BRESP != 2'b00) ?
                                        32'd2 : 32'd0;
                             state_r <= DONE;

@@ -6,7 +6,9 @@
 set out [lindex $argv 0]
 file mkdir $out
 set root [file normalize [file join [file dirname [info script]] ..]]
-read_verilog $root/Platform/hw/srcs/NPU.v
+foreach f {NPU bert_vector bert_binary_lane bert_row_sum bert_scalar bert_softmax} {
+    read_verilog $root/Platform/hw/srcs/$f.v
+}
 synth_design -top NPU -part xc7a100tcsg324-1 -mode out_of_context
 create_clock -name clk -period 13.333 [get_ports clk]
 report_utilization -file $out/util_synth.rpt
@@ -18,4 +20,7 @@ report_utilization -file $out/util_route.rpt
 report_utilization -hierarchical -file $out/util_hier.rpt
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -hold]]
+# Worst path through the GEMM part (excluding the vector and scalar engines).
+set nv [get_timing_paths -max_paths 1 -setup -through [get_cells -hier -filter {IS_SEQUENTIAL && NAME !~ "vector_engine*" && NAME !~ "scalar_engine*"}]]
+puts "OOC_NONVEC WNS=[get_property SLACK $nv] [get_property STARTPOINT_PIN $nv] -> [get_property ENDPOINT_PIN $nv]"
 puts "OOC_RESULT WNS=$wns WHS=$whs"

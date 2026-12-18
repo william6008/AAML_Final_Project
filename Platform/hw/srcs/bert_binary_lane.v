@@ -43,13 +43,17 @@ module bert_binary_lane (
     reg signed [31:0] x_rounded, y_rounded, combined;
     reg signed [17:0] multiply_product, multiply_delayed;
     wire signed [31:0] difference = x_rounded - y_rounded;
-    wire signed [31:0] quantized = round_scale(output_product, out_right_shift) + out_offset;
-    reg [5:0] valid;
+    // Output requant is split over two stages: the 64-bit round and shift,
+    // then the offset add and clamp (one stage missed 75 MHz once the NPU
+    // grew to 32 block rows).
+    reg signed [31:0] out_scaled;
+    wire signed [31:0] quantized = out_scaled + out_offset;
+    reg [6:0] valid;
 
-    assign out_valid = valid[5];
+    assign out_valid = valid[6];
     always @(posedge clk or negedge rst_n)
         if (!rst_n) valid <= 0;
-        else valid <= {valid[4:0], in_valid};
+        else valid <= {valid[5:0], in_valid};
 
     always @(posedge clk) begin
         if (in_valid) begin
@@ -76,7 +80,8 @@ module bert_binary_lane (
                 SQDIFF: combined <= difference * difference;
             endcase
         if (valid[3]) output_product <= combined * out_multiplier;
-        if (valid[4])
+        if (valid[4]) out_scaled <= round_scale(output_product, out_right_shift);
+        if (valid[5])
             result <= quantized < $signed({{24{minimum[7]}}, minimum}) ? minimum :
                       quantized > $signed({{24{maximum[7]}}, maximum}) ? maximum : quantized[7:0];
     end

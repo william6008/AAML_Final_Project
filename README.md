@@ -38,9 +38,10 @@ The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. T
 | --- | ---: | ---: | ---: | --- |
 | Existing GEMM plus BMM blocks and CPU kernels, menu `b` | 75 MHz | 3,375,713,071 | 45.009 s | 5/5 PASS |
 | GEMM, BMM blocks and added operator hardware, menu `t` (95f1853) | 75 MHz | 828,455,379 | 11.046 s | 5/5 PASS |
-| + BMM requant in the NPU, word-wise row compare, INT8 transpose, menu `t` | 75 MHz | **743,534,501** | **9.913 s** | 5/5 PASS |
+| + BMM requant in the NPU, word-wise row compare, INT8 transpose, menu `t` (b2f9073) | 75 MHz | 743,534,501 | 9.913 s | 5/5 PASS |
+| + FC block + requant with 32 rows per weight pass, menu `t` | 75 MHz | **614,173,572** | **8.188 s** | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). It also passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
+Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). Both updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
 The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
 
@@ -84,15 +85,16 @@ Details: `reports/attention_prune_2026-12-11.md`, `reports/cls_only_ffn_2026-12-
 ### FULLY_CONNECTED on the NPU (O2-A, O2-B)
 The kernel is `reference/integer_ops/fully_connected.h`; the driver is `gemm/gemm.h`.
 
-- **Row blocks.** The kernel sends 16 input rows per NPU command (`fc_block::Run`). The NPU loads the 16 activation rows into 16 BRAM banks once, then streams each weight row from DDR a single time. Every 32-bit weight word feeds 16 x 4 INT8 MACs (64 DSP48).
-  - Before this change, each of the 125 rows re-read the whole weight matrix, about 2.3 GB per inference. Now each weight is read about 8 times.
+- **Row blocks.** The kernel sends up to 32 input rows per NPU command (`fc_block::Run`). The NPU loads the activation rows into 32 BRAM banks once, then streams each weight row from DDR a single time. Every 32-bit weight word feeds 32 x 4 INT8 MACs (128 DSP48).
+  - Before O2-A, each of the 125 rows re-read the whole weight matrix, about 2.3 GB per inference. With 16-row blocks each weight was read 8 times; with 32-row blocks (FC-block32) it is read 4 times (125 = 32+32+32+29).
+  - Only the block + requant command takes 32 rows. The INT32 block command (funct7=5, used by BMM and by the FC fallback) keeps 16 rows and its 64-byte output rows; when a 32-row requant command is refused, `fc_block::Run` splits the rows into 16-row INT32 commands.
 - **Requant in hardware.** For the per-tensor INT8 FC that the TFLM kernel uses, the NPU also adds the INT32 bias and applies requant, zero point and clamp. It then writes the INT8 output rows itself.
   - The requant is TFLM's double-rounding `MultiplyByQuantizedMultiplier` for `shift <= 0`:
     - `h = (acc*M + 2^30) >> 31`;
     - `q = (h >> r) + ((h & (2^r-1)) > ((2^r-1) >> 1) + (h < 0))`;
     - then `+ zp` and clamp.
   - `tests/requant_golden.cc` checks this formula against TFLM on 12.8M cases.
-  - While one weight row's 16 results are requantized, the next weight row is already streaming.
+  - While one weight row's M results are requantized (one per cycle), the next weight row is already streaming.
 - **Fallback.** Shapes the NPU does not support keep the CPU requant (O2-A path) or the per-row path. This covers `shift > 0`, no bias, output depth not a multiple of 4, and a single row (the pooler and classifier). The same applies when the NPU reports an error.
 - **Duplicate rows.** A row whose input bytes equal the previous row copies that row's output, after a `memcmp`. A block made only of such rows skips the NPU. This is exact for any input.
 
@@ -126,7 +128,7 @@ R-type CUSTOM-0, `funct3 = 3`; `funct7` selects the command (decoded on `funct7[
 | 1 | C base | `{N[31:16], K[15:0]}` | output base and shape |
 | 2 | A offset | B offset | 9-bit signed offsets (negated zero points) |
 | 3 | - | - | run single-row GEMV: `C[n] = sum_k (A[k]+oa)(B[n][k]+ob)`, K <= 8192 |
-| 4 | M (1..16) | A row stride (bytes) | block size |
+| 4 | M (1..32; 1..16 for command 5) | A row stride (bytes) | block size |
 | 5 | - | - | run block: INT32 `C[n][m]` at `C + 64n + 4m`, K <= 2048 |
 | 6 | multiplier | `{act_max, act_min, out_zp, r[4:0]}` | requant parameters |
 | 7 | bias base | INT8 output base | bias and output |

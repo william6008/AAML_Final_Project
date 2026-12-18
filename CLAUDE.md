@@ -79,8 +79,8 @@ Each x86 tree overlays **its own** `tflm_patches/` copy, not `Platform/sw/tflm_p
   - Before the CPU reads NPU-written data: `cbo_invalidate` (`sw/app/cbo.h`).
 - `NPU.v` commands go on `funct3=3`, selected by `funct7` (decoded on `[3:0]`); the full table is in `README.md`.
   - 0–3: single-row GEMV (A/B base, C base + `{N,K}`, offsets, run). BMM uses it through `aaml_gemm::DotRows`.
-  - 4/5: block mode, 16 activation rows per weight pass, INT32 output.
-  - 6/7/8: block + requant (bias, TFLM double-rounding requant, clamp), INT8 rows written by the NPU. Per-tensor INT8 FC uses it through `fc_block::Run` (`reference/integer_ops/fully_connected.h`) and `aaml_gemm::DotRowsBlockRequant` (`gemm/gemm.h`).
+  - 4/5: block mode, up to 16 activation rows per weight pass, INT32 output.
+  - 6/7/8: block + requant, up to 32 rows per weight pass (bias, TFLM double-rounding requant, clamp), INT8 rows written by the NPU. Per-tensor INT8 FC uses it through `fc_block::Run` (`reference/integer_ops/fully_connected.h`) and `aaml_gemm::DotRowsBlockRequant` (`gemm/gemm.h`).
   - RTL tests are in `tests/` (`run_npu_block.sh`, `ooc_npu.tcl`).
 
 **Software build.**
