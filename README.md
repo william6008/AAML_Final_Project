@@ -6,6 +6,8 @@ BERT-Medium INT8 (sequence length 125, 2 logits) on the TinyRISC-V SoC (RV32IM, 
 - exact software fast paths for the INT8 elementwise operators
 - exact Prepare-time and runtime pruning.
 
+On Arty A7-100T at 75 MHz, the final build passed all five public golden tests in 547,935,941 Invoke cycles (7.305 s), with post-route WNS +0.091 ns and WHS +0.009 ns.
+
 The grading flow is unchanged: `make prog && make run`, then menu `t`.
 
 ## BERT operator hardware
@@ -50,11 +52,11 @@ The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. T
 | + FC block + requant with 32 rows per weight pass, menu `t` (4d1f102) | 75 MHz | 614,173,572 | 8.188 s | 5/5 PASS |
 | + vector engine 1 KiB tiles and four binary lanes, menu `t` | 75 MHz | **547,935,941** | **7.305 s** | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). The vector engine update reduced cycles by another 10.79% (post-route WNS +0.091 ns, WHS +0.009 ns; 207 DSP); in the per-op profile ADD, MUL, SUB and SQUARED_DIFFERENCE fell from 36.3M to 24.6M cycles per inference. All three updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
+Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). The vector engine update reduced cycles by another 10.79% (post-route WNS +0.091 ns, WHS +0.009 ns; 207 DSP); in the per-op profile ADD, MUL, SUB and SQUARED_DIFFERENCE fell from 36.3M to 24.6M cycles per inference. All three updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison at `95f1853` gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
 The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
 
-See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [final validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
+See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [earlier submission-candidate validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
 
 ## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
@@ -178,7 +180,7 @@ On the board, `l` then `o` prints a per-node cycle profile for one sample.
 | Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
 | Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
 
-Reports with measurements and design notes are in `reports/`; the work log is in `records/`.
+Reports with measurements and design notes are in `reports/`.
 
 ## Task assignment
 

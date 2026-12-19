@@ -18,7 +18,7 @@ BMM 16-row 派送由 William 實作，使用 SyncMeow 先前完成的 block engi
 
 ### 共用 GEMM NPU 與時序處理
 
-把 FullyConnected 和 BatchMatMul 的 INT8 dot product 送進同一個 NPU，以 INT32 累加。早期硬體每拍平行處理四組 INT8 乘加。將向量緩衝改為同步 BRAM 讀取，再把乘法、加總與累加拆成 pipeline，改善暫存器面積與 setup timing。FC 與 BMM 的 TFLM patch、軟硬體介面、cache clean／invalidate 及 fallback 也在這個階段串接。後來的 16-row engine 在此介面上擴充。[初期進度](progress_2026-12-10.md)
+把 FullyConnected 和 BatchMatMul 的 INT8 dot product 送進同一個 NPU，以 INT32 累加。早期硬體每拍平行處理四組 INT8 乘加。將向量緩衝改為同步 BRAM 讀取，再把乘法、加總與累加拆成 pipeline，改善暫存器面積與 setup timing。FC 與 BMM 的 TFLM patch、軟硬體介面、cache clean／invalidate 及 fallback 也在這個階段串接。後來的 16-row engine 在此介面上擴充。
 
 ### 以量化參數證明 attention 路徑可剪枝
 
