@@ -182,10 +182,12 @@ Reports with measurements and design notes are in `reports/`; the work log is in
 
 ## Task assignment
 
-| Member | Implementation |
-| --- | --- |
-| william6008 | Shared INT8 GEMM NPU and integration, exact attention pruning, row reuse and CLS tail, BMM block dispatch, final 75 MHz integration and verification |
-| SyncMeow | CPU frontend and cache port, 75 MHz CPU, O1 elementwise paths, original 16-row FC engine and hardware requantization |
-| ivanyuchen | x86 profiling, BERT vector and scalar operator engines, exact Softmax hardware, small-copy dispatch threshold |
+The presentation is split into three equal parts, about 1 min 40 s each. Each member presents their own part.
+
+| Member | Responsibility | Presentation part (slides) |
+| --- | --- | --- |
+| 張予同 | Profiling flow and bottleneck analysis, accelerated-item planning, NPU architecture and CUSTOM-0 interface | Introduction (1–4): title, task assignment, accelerated items, profiling |
+| 楊峻宇 | CPU critical-path fixes and 75 MHz timing closure, GEMM block engine with hardware requantization (FC, BMM), vector engine | Implementation I (5–8): hardware architecture, CPU, FC and BMM, vector engine |
+| 許嘉維 | Exact skipping (constant proofs, liveness pruning, [CLS] tail, row reuse), correctness verification, latency and resource measurement | Implementation II and Evaluation (9–11): exact skipping, latency and accuracy, resources and timing |
 
 The earlier software and AXI experiments remain available in `codex/inference-workspace`. The final runtime combines the board-validated operator hardware and BMM block dispatch described above.
