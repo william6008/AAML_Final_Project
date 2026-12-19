@@ -52,11 +52,9 @@ The final version runs the original `bert_medium_int8.tflite` model at 75 MHz. T
 | + FC block + requant with 32 rows per weight pass, menu `t` (4d1f102) | 75 MHz | 614,173,572 | 8.188 s | 5/5 PASS |
 | + vector engine 1 KiB tiles and four binary lanes, menu `t` | 75 MHz | **547,935,941** | **7.305 s** | 5/5 PASS |
 
-Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). The vector engine update reduced cycles by another 10.79% (post-route WNS +0.091 ns, WHS +0.009 ns; 207 DSP); in the per-op profile ADD, MUL, SUB and SQUARED_DIFFERENCE fell from 36.3M to 24.6M cycles per inference. All three updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM (`tests/ref_compare/`, [overfitting check](reports/overfit_check_2026-12-14.md)). The same-clock b/t comparison at `95f1853` gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
+Both modes produced identical output bytes and zero vector errors. The 828M t result is the median of three board runs. The BMM update (see [BATCH_MATMUL on the NPU](#batch_matmul-on-the-npu)) reduced cycles by 10.25% with the same bitstream logic (post-route WNS +0.136 ns, WHS +0.012 ns). The 32-row FC update reduced cycles by another 17.40% (post-route WNS +0.152 ns, WHS +0.008 ns; 162 DSP, 54 BRAM tiles). The vector engine update reduced cycles by another 10.79% (post-route WNS +0.091 ns, WHS +0.009 ns; 207 DSP); in the per-op profile ADD, MUL, SUB and SQUARED_DIFFERENCE fell from 36.3M to 24.6M cycles per inference. All three updates passed 186 new inputs on the board with output bytes identical to unmodified TFLM ([reference comparison tests](tests/ref_compare/)). The same-clock b/t comparison at `95f1853` gives 4.07x faster Invoke. BMM block dispatch brought the accelerated path from 13.715 to 11.461 seconds in the clean-source run. The read-only GEMM cache clean optimization then reduced cycles by another 3.62%.
 
-The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader. The final validation report records both runs.
-
-See [the optimization and contribution report](reports/final_optimization_report_2026-12-17.md), [earlier submission-candidate validation](reports/final_submission_validation.md) and [the preceding 75 MHz baseline](reports/board_75mhz_validation.md).
+The clean tracked-source build passed 75 MHz post-route timing with setup WNS +0.136 ns and hold WHS +0.012 ns. It used 35,425 LUTs, 33,826 registers, 38 BRAM tiles and 98 DSPs. Original make prog and make run completed through board validation. The final cache clean update used the same routed bitstream and was verified with a serial firmware build and the original uploader.
 
 ## Earlier main-branch results (board, `Invoke()` mcycle, 5 public samples)
 
@@ -88,8 +86,6 @@ These steps run once in `AllocateTensors()` / `Prepare` (patched `MicroGraph`, u
 3. **[CLS] tail.** Prepare checks the exact final graph signature (slice of row 0, residual, LayerNorm, FFN). Only if it matches does the tail run on row 0 alone; shapes are restored before the next Invoke. If the slice selected another row, the optimization would stay off.
 
 If a proof does not hold, the original kernels run. These pruning passes keep the original model and weight layout. The hardware parameter tables described above are prepared separately from these passes.
-
-Details: `reports/attention_prune_2026-12-11.md`, `reports/cls_only_ffn_2026-12-11.md`, `reports/cls_tail_row_limit_2026-12-11.md`.
 
 ## Runtime optimizations (inside `Invoke()`)
 
@@ -179,8 +175,6 @@ On the board, `l` then `o` prints a per-node cycle profile for one sample.
 | New inputs (overfitting) | `tests/ref_compare/run.sh`: 186 generated inputs, optimized x86 build vs. unmodified TFLM; `bert_stress_profile.cc` runs the same inputs on the board | 186/186 byte-identical on x86 and on the board |
 | Elementwise | `x86_sw/tools/run_ew_verify.sh` | 0 mismatches, 12/12 mutants detected |
 | Timing | `tests/ooc_npu.tcl` (NPU alone) and the full `build_SoC.tcl` build | WNS >= 0, WHS >= 0 |
-
-Reports with measurements and design notes are in `reports/`.
 
 ## Task assignment
 

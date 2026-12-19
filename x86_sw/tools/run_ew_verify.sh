@@ -2,8 +2,9 @@
 # rtl-loop P2 for O1: build tools/ew_exhaustive.cc against the patched TFLM
 # copy, run it on the dumped node parameters, then run mutants of aaml_ew.h,
 # each of which must make the checker FAIL.
-# Usage (from x86_sw/, after `make GEMM_EMULATE=1` and `--ew-dump`):
-#   tools/run_ew_verify.sh ../reports/data/ew_params.txt
+# Usage (from x86_sw/, after `make GEMM_EMULATE=1`):
+#   ./build-gemm-emulate/main --ew-dump build-gemm-emulate/ew_params.txt
+#   tools/run_ew_verify.sh build-gemm-emulate/ew_params.txt
 set -u
 PARAMS=${1:?params file}
 SRC=build-gemm-emulate/src
